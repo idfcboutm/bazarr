@@ -1,5 +1,13 @@
 # Zwei externe Forced-Fassungen pro Film oder Folge
 
+## Container für Linux amd64
+
+Der Workflow [Build and publish Bazarr MultiSub](.github/workflows/multisub.yml) baut bei einem Push auf `idfcboutm/bazarr:develop-multisub` die Oberfläche und übernimmt die geänderten Python-Module. Das [Dockerfile](docker/multisub/Dockerfile) verwendet das feste LinuxServer-Image `v1.6.3-ls377` mit dessen Startskript, Python-Umgebung, Benutzerverwaltung und Konfigurationspfad `/config`. Bei einem Wechsel der Bazarr-Basis auch Abhängigkeiten, Migrationen und die Liste der kopierten Verzeichnisse prüfen.
+
+Vor der Veröffentlichung startet ein Testcontainer ohne Netzwerkzugriff mit leerem `/config`. Der Test prüft die HTTP-Antwort, die neu erstellte Konfiguration und SQLite-Datenbank sowie die MultiSub-Dateien. Erst danach lädt der Workflow das Image unter `ghcr.io/idfcboutm/bazarr:multisub-<vollständige Commit-ID>` und `ghcr.io/idfcboutm/bazarr:multisub` hoch. Er greift auf keinen Medienserver zu.
+
+Für den ersten Wechsel die feste Commit-ID verwenden. Das bisherige Image für den Rückweg behalten. Vor dem Wechsel Bazarr anhalten, das vollständige Konfigurationsverzeichnis sichern und bei externer PostgreSQL-Datenbank zusätzlich eine Datenbanksicherung erstellen. Bestehende Mounts, Benutzerkennungen und Netzwerke beibehalten. Nur das Image des Bazarr-Dienstes ändern und nach dem Start die vorhandenen Profile und Verbindungen prüfen.
+
 ## Sprachprofil einrichten
 
 1. Unter **Settings → Languages** Deutsch aktivieren und ein Basic- oder Enhanced-Profil bearbeiten.

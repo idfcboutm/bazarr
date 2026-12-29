@@ -1,0 +1,48 @@
+name: Build and publish Bazarr MultiSub
+
+on:
+  push:
+    branches: [develop-multisub]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: bazarr-multisub
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    if: github.repository == 'idfcboutm/bazarr'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/idfcboutm/bazarr
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Build Linux amd64 image
+        run: |
+          docker build --platform linux/amd64 -f docker/multisub/Dockerfile \
+            --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE:multisub-$GITHUB_SHA" .
+
+      - name: Start Bazarr with disposable configuration and no network
+        run: |
+          container=$(docker run --detach --network none --tmpfs /config \
+            -e PUID=1000 -e PGID=1000 "$IMAGE:multisub-$GITHUB_SHA")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          docker exec -i "$container" python3 - < docker/multisub/smoke.py
+
+      - name: Publish tested image to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE:multisub-$GITHUB_SHA"
+          docker tag "$IMAGE:multisub-$GITHUB_SHA" "$IMAGE:multisub"
+          docker push "$IMAGE:multisub"
+          echo "Verified build: \`$IMAGE:multisub-$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
