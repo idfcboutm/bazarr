@@ -86,7 +86,7 @@ def validate_languages_profiles(profiles):
     """
     Return an error message for the first invalid profile, or None if all are valid.
 
-    Only enhanced profiles are checked here. Basic profiles keep their existing handling.
+    Legacy basic profiles only need validation of the optional variant setting.
     """
     for profile in profiles:
         name = profile.get('name')
@@ -97,6 +97,17 @@ def validate_languages_profiles(profiles):
             error = _enhanced_profile_error(profile)
             if error:
                 return f'Languages profile {name!r} is invalid: {error}'
+            items = [item for group in profile['items']['groups'] for item in group['items']]
+        else:
+            items = profile.get('items') or []
+        for item in items:
+            if not isinstance(item, dict) or 'variant_count' not in item:
+                continue
+            count = item['variant_count']
+            if not _is_int(count) or count not in (1, 2):
+                return f'Languages profile {name!r}: variant_count must be 1 or 2'
+            if count == 2 and (str(item.get('forced')) != 'True' or str(item.get('hi', False)) != 'False'):
+                return f'Languages profile {name!r}: two variants require a forced, non-HI language'
     return None
 
 

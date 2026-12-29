@@ -25,6 +25,7 @@ declare namespace Language {
   }
 
   interface RawProfileItem {
+    variant_count?: 1 | 2;
     id: number;
     audio_exclude: PythonBoolean;
     audio_only_include: PythonBoolean;
@@ -119,6 +120,7 @@ interface MonitoredType {
 }
 
 interface RawSubtitleType {
+  forced_variants?: { code2: string; ids: number[] }[] | null;
   subtitles: RawSubtitle[];
 }
 
@@ -473,7 +475,9 @@ interface RawSearchResultType {
   original_format: PythonBoolean;
 }
 
-type SearchResultType = CamelCaseKeys<RawSearchResultType>;
+type SearchResultType = CamelCaseKeys<RawSearchResultType> & {
+  replaceId?: number;
+};
 
 interface ReleaseInfo {
   current: boolean;

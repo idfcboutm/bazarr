@@ -229,7 +229,7 @@ def _seed_wanted_state(media_type, media_id, missing_languages, failed_attempts)
     )
 
 
-def _bind_movie_selects(module: ModuleType) -> None:
+def _bind_movie_selects(module: ModuleType, monkeypatch) -> None:
     details_select = select(
         module.TableMovies.path,
         module.TableMovies.missing_subtitles_calculated,
@@ -251,11 +251,11 @@ def _bind_movie_selects(module: ModuleType) -> None:
         .exists()
         .label("has_incomplete_embedded_subtitles"),
     )
-    setattr(module, '_WANTED_MOVIE_DETAILS_SELECT', details_select)
-    setattr(module, '_WANTED_MOVIE_DETAILS_STMT', details_select.where(
+    monkeypatch.setattr(module, '_WANTED_MOVIE_DETAILS_SELECT', details_select)
+    monkeypatch.setattr(module, '_WANTED_MOVIE_DETAILS_STMT', details_select.where(
         module.TableMovies.radarrId == module.bindparam("wanted_radarr_id")
     ))
-    setattr(module, '_WANTED_MOVIES_SELECT', select(
+    monkeypatch.setattr(module, '_WANTED_MOVIES_SELECT', select(
         module.TableMovies.radarrId,
         module.TableMovies.audio_language,
         module.TableMovies.missing_subtitles_calculated,
@@ -280,7 +280,7 @@ def _bind_movie_selects(module: ModuleType) -> None:
     ))
 
 
-def _bind_episode_selects(module: ModuleType) -> None:
+def _bind_episode_selects(module: ModuleType, monkeypatch) -> None:
     details_select = (
         select(
             module.TableEpisodes.path,
@@ -310,8 +310,8 @@ def _bind_episode_selects(module: ModuleType) -> None:
         .select_from(module.TableEpisodes)
         .join(module.TableShows)
     )
-    setattr(module, '_WANTED_EPISODE_DETAILS_SELECT', details_select)
-    setattr(module, '_WANTED_EPISODE_DETAILS_STMT', details_select.where(
+    monkeypatch.setattr(module, '_WANTED_EPISODE_DETAILS_SELECT', details_select)
+    monkeypatch.setattr(module, '_WANTED_EPISODE_DETAILS_STMT', details_select.where(
         module.TableEpisodes.sonarrEpisodeId == module.bindparam("wanted_sonarr_episode_id")
     ))
 
@@ -714,12 +714,12 @@ def bind_wanted_database(transactional_session, bind_wanted_state, monkeypatch):
             monkeypatch.setattr(module, "TableHistoryMovie", _TableProxy(_movie_history_rows), raising=False)
             monkeypatch.setattr(module, "TableMoviesSubtitles", _TableProxy(_movie_subtitle_rows), raising=False)
             if hasattr(module, "_WANTED_MOVIE_DETAILS_SELECT"):
-                _bind_movie_selects(module)
+                _bind_movie_selects(module, monkeypatch)
         elif kind == "series":
             monkeypatch.setattr(module, "TableHistory", _TableProxy(_episode_history_rows), raising=False)
             monkeypatch.setattr(module, "TableEpisodesSubtitles", _TableProxy(_episode_subtitle_rows), raising=False)
             if hasattr(module, "_WANTED_EPISODE_DETAILS_SELECT"):
-                _bind_episode_selects(module)
+                _bind_episode_selects(module, monkeypatch)
 
         return module
 

@@ -293,20 +293,25 @@ const plugin = {
               return;
             }
 
-            const resolved = resolveModuleScssImport(context.filename, value);
+            // Use the same slash and root convention as resolveRelative on Windows.
+            const filename = resolveRelative(
+              "",
+              context.filename.replaceAll("\\", "/"),
+            );
+            const resolved = resolveModuleScssImport(filename, value);
             if (resolved === null) {
               return;
             }
 
-            const srcIndex = context.filename.indexOf("/src/");
+            const srcIndex = filename.indexOf("/src/");
             const srcRoot =
-              srcIndex === -1 ? null : context.filename.slice(0, srcIndex + 4);
+              srcIndex === -1 ? null : filename.slice(0, srcIndex + 4);
 
             if (srcRoot !== null && resolved.startsWith(`${srcRoot}/assets/`)) {
               return;
             }
 
-            if (dirName(resolved) === dirName(context.filename)) {
+            if (dirName(resolved) === dirName(filename)) {
               return;
             }
 

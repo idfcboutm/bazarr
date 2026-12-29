@@ -68,8 +68,8 @@ class MoviesHistory(Resource):
 
         external_subtitles_sq = select(
             TableMoviesSubtitles.radarrId,
-            func.min(TableMoviesSubtitles.path).label('path')
-        ).group_by(TableMoviesSubtitles.radarrId).subquery()
+            TableMoviesSubtitles.path
+        ).distinct().subquery()
 
         query_conditions = [(TableMovies.title.is_not(None))]
         if radarrid:
@@ -99,8 +99,10 @@ class MoviesHistory(Resource):
             .select_from(TableHistoryMovie) \
             .join(TableMovies) \
             .join(external_subtitles_sq,
-                  onclause=TableHistoryMovie.radarrId == external_subtitles_sq.c.radarrId, isouter=True) \
-            .join(blacklisted_subtitles, onclause=TableHistoryMovie.subs_id == blacklisted_subtitles.c.subs_id,
+                  onclause=(TableHistoryMovie.radarrId == external_subtitles_sq.c.radarrId) &
+                           (TableHistoryMovie.subtitles_path == external_subtitles_sq.c.path), isouter=True) \
+            .join(blacklisted_subtitles, onclause=(TableHistoryMovie.subs_id == blacklisted_subtitles.c.subs_id) &
+                                                       (TableHistoryMovie.provider == blacklisted_subtitles.c.provider),
                   isouter=True) \
             .where(reduce(operator.and_, query_conditions)) \
             .order_by(TableHistoryMovie.timestamp.desc())

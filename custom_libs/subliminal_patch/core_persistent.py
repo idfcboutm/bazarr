@@ -10,7 +10,7 @@ from subliminal.core import check_video
 logger = logging.getLogger(__name__)
 
 # list_all_subtitles, list_supported_languages, list_supported_video_types, download_subtitles, download_best_subtitles
-def list_all_subtitles(videos, languages, pool_instance):
+def list_all_subtitles(videos, languages, pool_instance, include_existing=()):
     listed_subtitles = defaultdict(list)
 
     # return immediatly if no video passed the checks
@@ -20,7 +20,7 @@ def list_all_subtitles(videos, languages, pool_instance):
     for video in videos:
         logger.info("Listing subtitles for %r", video)
         subtitles = pool_instance.list_subtitles(
-            video, languages - video.subtitle_languages
+            video, (languages - video.subtitle_languages) | set(include_existing)
         )
         listed_subtitles[video].extend(subtitles)
         logger.info("Found %d subtitle(s)", len(subtitles))
@@ -51,6 +51,7 @@ def download_best_subtitles(
     only_one=False,
     use_original_format=False,
     fallback_allowed=False,
+    variants=None,
     **kwargs
 ):
     downloaded_subtitles = defaultdict(list)
@@ -58,7 +59,7 @@ def download_best_subtitles(
     # check videos
     checked_videos = []
     for video in videos:
-        if not check_video(video, languages=languages, undefined=only_one):
+        if not check_video(video, languages=None if variants else languages, undefined=only_one):
             logger.info("Skipping video %r", video)
             continue
         checked_videos.append(video)
@@ -71,7 +72,7 @@ def download_best_subtitles(
     for video in checked_videos:
         logger.info("Downloading best subtitles for %r", video)
         subtitles = pool_instance.download_best_subtitles(
-            pool_instance.list_subtitles(video, languages - video.subtitle_languages),
+            pool_instance.list_subtitles(video, languages if variants else languages - video.subtitle_languages),
             video,
             languages,
             min_score=min_score,
@@ -79,6 +80,7 @@ def download_best_subtitles(
             only_one=only_one,
             use_original_format=use_original_format,
             fallback_allowed=fallback_allowed,
+            **({'variants': variants} if variants else {}),
         )
         logger.info("Downloaded %d subtitle(s)", len(subtitles))
         downloaded_subtitles[video].extend(subtitles)

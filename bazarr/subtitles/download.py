@@ -8,6 +8,7 @@ import subliminal
 
 from subzero.language import Language
 from subliminal_patch.core import save_subtitles
+from subliminal_patch.variants import MARKER
 from subliminal_patch.core_persistent import download_best_subtitles
 
 from app.config import settings, get_array_from
@@ -25,6 +26,7 @@ from app.get_providers import blacklist_subtitle
 from .pool import update_pools, _get_pool, _get_embedded_pool
 from .utils import get_video, _get_lang_obj, _get_scores, _set_forced_providers
 from .processing import process_subtitle
+from .variants import pair_code, variant_search
 from .tools.translate.main import translate_subtitles_file
 
 
@@ -183,12 +185,23 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
 
                     try:
                         downloaded_subtitles = None
+                        variants = None
+                        code = pair_code(profile, language)
+                        # Upgrades must retain slot identity even after reducing a profile to one version.
+                        if is_upgrade and language.forced and previous_subtitles_to_delete and MARKER.search(
+                                os.path.basename(previous_subtitles_to_delete).rsplit('.', 3)[0]):
+                            code = code or lang_alpha2
+                        if code:
+                            variants = variant_search(video, media_type, language, code,
+                                                      replace_path=previous_subtitles_to_delete if is_upgrade else None)
+                            if variants.full:
+                                continue
 
                         # When "prefer embedded" is enabled, search the embedded
                         # provider first: an embedded track comes from the media
                         # file itself, so it always matches the release. If it
                         # satisfies this language, skip the external providers.
-                        if settings.embeddedsubtitles.prefer_embedded:
+                        if not variants and settings.embeddedsubtitles.prefer_embedded:
                             embedded_pool = _get_embedded_pool(media_type, profile_id)
                             if embedded_pool is not None:
                                 downloaded_subtitles = download_best_subtitles(
@@ -210,9 +223,12 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                                                            min_score=int(min_score),
                                                                            hearing_impaired=hi_mode,
                                                                            use_original_format=original_format in (1, "1", "True", True),
-                                                                           fallback_allowed=fallback_allowed)
+                                                                           fallback_allowed=fallback_allowed and not variants,
+                                                                           **({'variants': variants} if variants else {}))
+                            if variants and variants.decode_errors:
+                                _blacklist_unusable_subtitles(video, variants.decode_errors, media_type, language)
 
-                        if (not (downloaded_subtitles and any(downloaded_subtitles.values())) and
+                        if (not variants and not (downloaded_subtitles and any(downloaded_subtitles.values())) and
                                 settings.translator.translate_fallback_enabled and
                                 lang_alpha2 != settings.translator.translate_fallback_source_language):
                             downloaded_subtitles = download_best_subtitles(
@@ -274,7 +290,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             subtitle_formats.add(s.format)
 
                         try:
-                            fld = get_target_folder(path)
+                            fld = variants.directory if variants else get_target_folder(path)
                             chmod = int(settings.general.chmod, 8) if not sys.platform.startswith(
                                 'win') and settings.general.chmod_enabled else None
                             saved_subtitles = save_subtitles(video.original_path, subtitles,
@@ -284,7 +300,8 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                                              directory=fld,
                                                              chmod=chmod,
                                                              formats=subtitle_formats,
-                                                             path_decoder=force_unicode
+                                                             path_decoder=force_unicode,
+                                                             **({'variants': variants} if variants else {})
                                                              )
                         # for decode/reencode errors ONLY, add the subtitles file to the blacklist so they're not re-tried endlessly.
                         # Purposely only catches UnicodeError as an IO error etc should not blacklist a file. UnicodeError handles
@@ -298,14 +315,14 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             logging.exception(
                                 f'BAZARR Error saving Subtitles file to disk for this file {path}: {str(e)}')
                         else:
-                            saved_any = True
+                            saved_any = saved_any or bool(saved_subtitles)
                             # Remove the replaced subtitle only once its replacement is on disk, and never when
                             # the upgrade wrote to the same path.
-                            if is_upgrade and previous_subtitles_to_delete and saved_subtitles:
+                            if not variants and is_upgrade and previous_subtitles_to_delete and saved_subtitles:
                                 _remove_superseded_subtitle(previous_subtitles_to_delete, saved_subtitles,
                                                             subtitle_formats)
                             for subtitle in saved_subtitles:
-                                if (settings.translator.translate_fallback_enabled and
+                                if (not variants and settings.translator.translate_fallback_enabled and
                                         lang_alpha2 != settings.translator.translate_fallback_source_language and
                                         alpha2_from_alpha3(subtitle.language.alpha3) ==
                                         settings.translator.translate_fallback_source_language):

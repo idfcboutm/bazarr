@@ -104,6 +104,7 @@ class ProviderEpisodes(Resource):
     post_request_parser.add_argument('original_format', type=str, required=True,
                                      help='Use original subtitles format from ["True", "False"]')
     post_request_parser.add_argument('provider', type=str, required=True, help='Provider name')
+    post_request_parser.add_argument('replace_id', type=int, help='Indexed forced subtitle to replace')
     post_request_parser.add_argument('subtitle', type=str, required=True, help='Subtitle ID as returned by GET')
 
     @authenticate
@@ -123,6 +124,7 @@ class ProviderEpisodes(Resource):
                                                     use_original_format=normalize_flag_token(args.get('original_format')),
                                                     selected_provider=args.get('provider'),
                                                     subtitle=args.get('subtitle'),
+                                                    replace_id=args.get('replace_id'),
                                                     job_id=None)
 
         return '', 204

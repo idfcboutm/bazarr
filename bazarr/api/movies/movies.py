@@ -49,6 +49,7 @@ class Movies(Resource):
         'radarrId': fields.Integer(),
         'sceneName': fields.String(),
         'subtitles': fields.Nested(get_subtitles_model),
+        'forced_variants': fields.List(fields.Raw),
         'tags': fields.List(fields.String),
         'title': fields.String(),
         'year': fields.String(),
@@ -149,7 +150,7 @@ class Movies(Resource):
             'tags': x.tags,
             'title': x.title,
             'year': x.year,
-        }, subtitles=subtitles_map.get(x.radarrId, [])) for x in movies]
+        }, subtitles=subtitles_map.get(x.radarrId, []), include_variants=bool(radarrId)) for x in movies]
 
         count_stmt = select(func.count()).select_from(TableMovies)
         if where_clauses:

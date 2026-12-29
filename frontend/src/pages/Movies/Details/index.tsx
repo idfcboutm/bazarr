@@ -75,6 +75,9 @@ const MovieDetailView: FunctionComponent = () => {
           provider,
           subtitle,
           originalFormat,
+          ...(result.replaceId !== undefined && {
+            replaceId: result.replaceId,
+          }),
         },
       });
     },

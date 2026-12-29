@@ -79,6 +79,7 @@ declare namespace FormType {
   }
 
   interface ManualDownload {
+    replaceId?: number;
     language: string;
     hi: PythonBoolean;
     forced: PythonBoolean;

@@ -99,7 +99,9 @@ export const itemLabel = (item: Language.ProfileItem): string =>
   (item.hi === "True"
     ? ":HI"
     : item.forced === "True"
-      ? ":Forced"
+      ? item.variantCount === 2
+        ? ":Forced ×2"
+        : ":Forced"
       : item.hi === "Excluded"
         ? ":Non-HI"
         : "");

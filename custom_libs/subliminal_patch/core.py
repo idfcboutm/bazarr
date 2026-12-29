@@ -32,6 +32,7 @@ from subliminal.core import guessit, ProviderPool, io, is_windows_special_path, 
     ThreadPoolExecutor, check_video
 
 from subzero.language import Language, ENDSWITH_LANGUAGECODE_RE, FULL_LANGUAGE_LIST, m49_basename
+from .variants import MARKER, MAX_ATTEMPTS, explicit_forced
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +212,8 @@ class _LanguageEquals(list):
             from_, to_ = equals
             if from_ == subtitle.language:
                 logger.debug("Updating language for %r (to %r)", subtitle, to_)
+                # Language Equals must not promote a full subtitle to an explicit forced result.
+                subtitle.original_forced = subtitle.language.forced
                 subtitle.language = to_
                 break
 
@@ -532,7 +535,7 @@ class SZProviderPool(ProviderPool):
         return True
 
     def download_best_subtitles(self, subtitles, video, languages, min_score=0, hearing_impaired=False, only_one=False,
-                                use_original_format=False, fallback_allowed=False):
+                                use_original_format=False, fallback_allowed=False, variants=None):
         """Download the best matching subtitles.
 
         patch:
@@ -564,6 +567,8 @@ class SZProviderPool(ProviderPool):
 
         for s in subtitles:
             # get the matches
+            if variants and not explicit_forced(s):
+                continue
             if s.language.basename not in [x.basename for x in languages]:
                 logger.debug("%r: Skipping, language not searched for", s)
                 continue
@@ -592,21 +597,25 @@ class SZProviderPool(ProviderPool):
 
         # download best subtitles, falling back on the next on error
         downloaded_subtitles = []
-        for subtitle, score, score_without_hash, matches, orig_matches in scored_subtitles:
+        candidates = variants.candidates(scored_subtitles) if variants else scored_subtitles
+        attempts = 0
+        for subtitle, score, score_without_hash, matches, orig_matches in candidates:
             # check score
             if score < min_score:
                 min_score_in_percent = round(min_score * 100 / max_score, 2) if min_score > 0 else 0
                 logger.info('%r: Score %d is below min_score: %d out of %d (or %r%%)',
                             subtitle, score, min_score, max_score, min_score_in_percent)
+                if variants:
+                    continue
                 break
 
             # stop when all languages are downloaded
-            if set(str(s.language) for s in downloaded_subtitles) == languages:
+            if not variants and set(str(s.language) for s in downloaded_subtitles) == languages:
                 logger.debug('All languages downloaded')
                 break
 
             # check downloaded languages
-            if subtitle.language in set(str(s.language) for s in downloaded_subtitles):
+            if not variants and subtitle.language in set(str(s.language) for s in downloaded_subtitles):
                 logger.debug('%r: Skipping subtitle: already downloaded', subtitle.language)
                 continue
 
@@ -633,12 +642,28 @@ class SZProviderPool(ProviderPool):
                     continue
 
             # make sure to preserve original subtitles format if requested
-            subtitle.use_original_format = use_original_format
+            subtitle.use_original_format = use_original_format and not variants
+            if variants:
+                if attempts >= MAX_ATTEMPTS:
+                    break
+                if not variants.try_id(subtitle):
+                    continue
+                attempts += 1
 
             # download
             logger.debug("%r: Trying to download subtitle with matches %s, score: %s; release(s): %s", subtitle,
                          matches, score, subtitle.release_info)
             if self.download_subtitle(subtitle):
+                if variants:
+                    try:
+                        if not variants.prepare(subtitle):
+                            continue
+                    except UnicodeError:
+                        variants.decode_errors.append(subtitle)
+                        continue
+                    except ValueError:
+                        logger.warning('Skipping unusable forced subtitle %r', subtitle, exc_info=True)
+                        continue
                 subtitle.score = score
                 downloaded_subtitles.append(subtitle)
 
@@ -652,7 +677,7 @@ class SZProviderPool(ProviderPool):
         # 2. We are in a Bulk Task or Single Series search
         # 3. User enabled the Whisper fallback setting
         # 4. Whisper is actually in the active providers list
-        if (not downloaded_subtitles and 
+        if (not variants and not downloaded_subtitles and
             fallback_allowed and 
             'whisperai' in self.providers):
             
@@ -985,6 +1010,16 @@ def _search_external_subtitles(path, languages=None, only_one=False, match_stric
         p_root_bare = ENDSWITH_LANGUAGECODE_RE.sub(
             lambda m: "" if str(m.group(1)).lower() in FULL_LANGUAGE_LIST else m.group(0), p_root)
 
+        if only_one and adv_tag == 'forced' and p_root == p_root_bare == fn_no_ext and languages:
+            subtitles[p] = Language.rebuild(next(iter(languages)), forced=True, hi=False)
+            continue
+
+        marker = MARKER.search(p_root_bare) if p_root_bare != fn_no_ext else None
+        if marker and adv_tag == 'forced' and p_ext.lower() == '.srt' and p_root != p_root_bare:
+            if p_root_bare[:marker.start()] != fn_no_ext:
+                continue
+            p_root_bare = fn_no_ext
+
         p_root_lower = p_root_bare.lower()
         # comparing to both unicode normalization forms to prevent broking stuff and improve indexing on some platforms.
         filename_matches = fn_no_ext_lower in [p_root_lower, unicodedata.normalize('NFC', p_root_lower)]
@@ -1205,7 +1240,7 @@ def get_subtitle_path(video_path, language=None, extension='.srt', forced_tag=Fa
 
 
 def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=None, formats=("srt",),
-                   tags=None, path_decoder=None, debug_mods=False, m49_language_tag=False):
+                   tags=None, path_decoder=None, debug_mods=False, m49_language_tag=False, variants=None):
     """Save subtitles on filesystem.
 
     Subtitles are saved in the order of the list. If a subtitle with a language has already been saved, other subtitles
@@ -1230,6 +1265,13 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
 
     saved_subtitles = []
     for subtitle in subtitles:
+        if variants:
+            try:
+                if variants.save(subtitle):
+                    saved_subtitles.append(subtitle)
+            except OSError:
+                logger.exception('Could not publish forced subtitle for %s', file_path)
+            continue
         # check content
         if subtitle.content is None or subtitle.text is None:
             logger.error('Skipping subtitle %r: no content', subtitle)

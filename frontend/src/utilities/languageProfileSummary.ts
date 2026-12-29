@@ -27,7 +27,7 @@ export const isAudioConditional = (item: Language.ProfileItem): boolean =>
 
 const subtitleTypePhrase = (item: Language.ProfileItem): string | undefined => {
   if (item.forced === "True") {
-    return "forced";
+    return item.variantCount === 2 ? "two external forced SRTs" : "forced";
   }
 
   if (item.hi === "True") {

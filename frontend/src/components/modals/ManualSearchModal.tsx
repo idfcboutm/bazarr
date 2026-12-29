@@ -7,6 +7,7 @@ import {
   Code,
   Collapse,
   Divider,
+  Select,
   Stack,
   Text,
 } from "@mantine/core";
@@ -39,6 +40,7 @@ const ManualSearchView = <T extends SupportType>(props: Props<T>) => {
   const { download, query: useSearch, item } = props;
 
   const [searchStarted, setSearchStarted] = useState(false);
+  const [targets, setTargets] = useState<Record<string, string | null>>({});
 
   const itemId = useMemo(() => GetItemId(item), [item]);
 
@@ -187,25 +189,35 @@ const ManualSearchView = <T extends SupportType>(props: Props<T>) => {
         accessorKey: "subtitle",
         cell: ({ row }) => {
           const result = row.original;
+          const pair =
+            result.forced === "True" &&
+            item.forcedVariants?.find(
+              (entry) =>
+                entry.code2 === result.language && entry.ids.length === 2,
+            );
+          const target = pair && targets[pair.code2];
           const isDownloaded = Downloaded.id === row.id && Downloaded.state;
           return (
             <Action
               label="Download"
               icon={isDownloaded ? faCloudDownloadAlt : faDownload}
               color={isDownloaded ? "brand" : "secondary"}
-              disabled={item === null}
+              disabled={item === null || Boolean(pair && !target)}
               onClick={async () => {
                 if (!item) return;
 
                 setDownloaded({ id: row.id, state: true });
-                await download(item, result);
+                await download(
+                  item,
+                  target ? { ...result, replaceId: Number(target) } : result,
+                );
               }}
             ></Action>
           );
         },
       },
     ],
-    [download, item, ReleaseInfoCell, Downloaded],
+    [download, item, ReleaseInfoCell, Downloaded, targets],
   );
 
   const bSceneNameAvailable =
@@ -230,6 +242,27 @@ const ManualSearchView = <T extends SupportType>(props: Props<T>) => {
         <Divider hidden={!bSceneNameAvailable} my="xs"></Divider>
         <Code hidden={!bSceneNameAvailable}>{item?.sceneName}</Code>
       </Alert>
+      {item.forcedVariants?.map(
+        ({ code2, ids }) =>
+          ids.length === 2 && (
+            <Select
+              key={code2}
+              label={`Replace ${code2.toUpperCase()} forced subtitle`}
+              placeholder="Choose a file to enable replacement"
+              clearable
+              value={targets[code2] ?? null}
+              onChange={(value) =>
+                setTargets((current) => ({ ...current, [code2]: value }))
+              }
+              data={item.subtitles
+                .filter((sub) => ids.includes(sub.id) && sub.path)
+                .map((sub) => ({
+                  value: String(sub.id),
+                  label: sub.path ?? "",
+                }))}
+            />
+          ),
+      )}
       <Collapse expanded={haveResult && !results.isFetching}>
         <PageTable
           autoScroll={false}

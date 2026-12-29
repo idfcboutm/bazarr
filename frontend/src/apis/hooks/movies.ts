@@ -18,6 +18,9 @@ const cacheMovies = (client: QueryClient, movies: Item.Movie[]) => {
 export const useMovieById = (id: number) => {
   return useQuery({
     queryKey: [QueryKeys.Movies, id],
+    // The bulk list seeds this cache without reading sidecars for the entire library.
+    refetchOnMount: (query) =>
+      query.state.data?.forcedVariants == null ? "always" : true,
 
     queryFn: async () => {
       const response = await api.movies.movies([id]);

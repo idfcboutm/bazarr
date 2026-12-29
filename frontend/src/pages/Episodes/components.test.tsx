@@ -80,6 +80,14 @@ const renderSubtitle = (
 };
 
 describe("Subtitle", () => {
+  it("distinguishes the slot and source of a forced sidecar", () => {
+    const path = "/series/Title.S01E01.Bazarr2-SubDL.de.forced.srt";
+    renderSubtitle({
+      subtitle: { ...externalSubtitle, code2: "de", forced: true, path },
+    });
+    expect(screen.getByTitle(path)).toHaveTextContent("2-SubDL");
+  });
+
   it("renders an external subtitle", () => {
     renderSubtitle();
     expect(screen.getByText("en")).toBeInTheDocument();

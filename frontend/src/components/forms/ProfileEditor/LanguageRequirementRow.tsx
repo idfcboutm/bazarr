@@ -1,5 +1,5 @@
 import { FunctionComponent } from "react";
-import { Select, Stack, Text } from "@mantine/core";
+import { Group, SegmentedControl, Select, Stack, Text } from "@mantine/core";
 import { faBullseye, faTrash } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { Action } from "@/components";
@@ -63,7 +63,10 @@ const LanguageRequirementRow: FunctionComponent<
           value={subtitleTypeValue(item)}
           onChange={(value) => {
             if (value) {
-              onChange(subtitleTypePatch(value));
+              onChange({
+                ...subtitleTypePatch(value),
+                variantCount: undefined,
+              });
             }
           }}
         ></Select>
@@ -102,6 +105,27 @@ const LanguageRequirementRow: FunctionComponent<
           ></Action>
         </div>
       </div>
+      {item.forced === "True" && (
+        <Group gap="xs">
+          <Text size="sm">Forced versions</Text>
+          <SegmentedControl
+            size="xs"
+            aria-label="Forced versions"
+            data={["1", "2"]}
+            value={String(item.variantCount ?? 1)}
+            onChange={(value) =>
+              onChange({ variantCount: value === "2" ? 2 : 1 })
+            }
+          />
+          {item.variantCount === 2 && (
+            <Text size="xs" c="dimmed">
+              Only distinct external SRT files count. Both keep language tags
+              and use SRT even with Single Language or Use original format
+              enabled.
+            </Text>
+          )}
+        </Group>
+      )}
       {condition && (
         <Text size="xs" c="dimmed">
           {condition}
@@ -110,7 +134,9 @@ const LanguageRequirementRow: FunctionComponent<
       {isCutoff && (
         <Text size="xs" className={styles.cutoffHint}>
           <FontAwesomeIcon icon={faBullseye} />
-          Stops searching once this language is found.
+          {item.variantCount === 2
+            ? "Stops searching once both versions are found."
+            : "Stops searching once this language is found."}
         </Text>
       )}
     </Stack>

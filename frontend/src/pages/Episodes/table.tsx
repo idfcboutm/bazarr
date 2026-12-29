@@ -58,6 +58,9 @@ const Table = forwardRef<TableInstance<Item.Episode> | null, Props>(
             provider,
             subtitle,
             originalFormat,
+            ...(result.replaceId !== undefined && {
+              replaceId: result.replaceId,
+            }),
           },
         });
       },
@@ -96,7 +99,12 @@ const Table = forwardRef<TableInstance<Item.Episode> | null, Props>(
         }, [episode, seriesId]);
 
         return (
-          <Group gap="xs" wrap="nowrap">
+          <Group gap="xs">
+            {episode.forcedVariants?.map(({ code2, ids }) => (
+              <Text key={code2} size="xs" c="dimmed">
+                {code2.toUpperCase()} forced {ids.length}/2
+              </Text>
+            ))}
             {elements}
           </Group>
         );

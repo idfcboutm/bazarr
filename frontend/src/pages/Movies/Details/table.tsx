@@ -168,11 +168,18 @@ const Table: FunctionComponent<Props> = ({ movie, disabled }) => {
   }, [movie]);
 
   return (
-    <SimpleTable
-      columns={columns}
-      data={data}
-      tableStyles={{ emptyText: "No subtitles found for this movie" }}
-    ></SimpleTable>
+    <>
+      {movie?.forcedVariants?.map(({ code2, ids }) => (
+        <Text key={code2} size="sm">
+          {code2.toUpperCase()} forced {ids.length}/2
+        </Text>
+      ))}
+      <SimpleTable
+        columns={columns}
+        data={data}
+        tableStyles={{ emptyText: "No subtitles found for this movie" }}
+      ></SimpleTable>
+    </>
   );
 };
 

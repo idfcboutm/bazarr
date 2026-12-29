@@ -103,6 +103,35 @@ describe("ManualSearchModal", () => {
     expect(download).toHaveBeenCalledWith(item, searchResult);
   });
 
+  it("requires an explicit target when both forced files exist", async () => {
+    const movie = {
+      ...item,
+      forcedVariants: [{ code2: "de", ids: [7, 12] }],
+      subtitles: [
+        { id: 7, path: "A.de.forced.srt" },
+        { id: 12, path: "B.de.forced.srt" },
+      ] as Subtitle[],
+    };
+    const result = { ...searchResult, forced: "True" as const, language: "de" };
+    const query = vitest.fn().mockReturnValue(createMockQuery([result]));
+    const download = vitest.fn();
+    customRender(
+      <MovieSearchModal
+        context={{} as never}
+        id="test"
+        innerProps={{ item: movie, query, download }}
+      />,
+    );
+    const user = userEvent.setup();
+    expect(screen.getByRole("button", { name: "Download" })).toBeDisabled();
+    await user.click(
+      screen.getByPlaceholderText("Choose a file to enable replacement"),
+    );
+    await user.click(await screen.findByText("B.de.forced.srt"));
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    expect(download).toHaveBeenCalledWith(movie, { ...result, replaceId: 12 });
+  });
+
   it("shows search again button after first search", async () => {
     const query = vitest
       .fn()

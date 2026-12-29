@@ -4,9 +4,11 @@
 import os
 import sys
 import logging
+from copy import copy
 import subliminal
 
 from subzero.language import Language
+from subliminal_patch.variants import explicit_forced
 from subliminal_patch.core import save_subtitles
 from subliminal_patch.core_persistent import list_all_subtitles, download_subtitles
 from subliminal_patch.score import compute_score, DEFAULT_SCORES
@@ -30,6 +32,9 @@ from bazarr.subtitles.cache import subtitle_cache
 from .pool import update_pools, _get_pool
 from .utils import get_video, _get_lang_obj, _get_scores, _set_forced_providers
 from .processing import process_subtitle
+from .variants import pair_code, variant_search
+
+
 def _build_release_info(subtitle):
     releases = []
     if hasattr(subtitle, 'release_info') and subtitle.release_info is not None:
@@ -56,6 +61,8 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
     pool = _get_pool(media_type, profile_id)
 
     language_set, original_format, hi_excluded_keys = _get_language_obj(profile_id=profile_id)
+    profile = get_profiles_list(profile_id=profile_id) if profile_id else None
+    pairs = {lang for lang in language_set if pair_code(profile, lang)}
     also_forced = any([x.forced for x in language_set])
     forced_required = all([x.forced for x in language_set])
     normal = not also_forced and not forced_required and all([not x.hi for x in language_set])
@@ -69,7 +76,8 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
     if video:
         try:
             if providers:
-                subtitles = list_all_subtitles([video], language_set, pool)
+                subtitles = list_all_subtitles([video], language_set, pool,
+                                                **({'include_existing': pairs} if pairs else {}))
             else:
                 logging.info("BAZARR All providers are throttled")
                 return 'All providers are throttled'
@@ -82,6 +90,8 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
             score_handler = DEFAULT_SCORES['episode'] if media_type == "series" else DEFAULT_SCORES['movie']
 
             for s in subtitles[video]:
+                if s.language in pairs and not explicit_forced(s):
+                    continue
                 if not normal and s.language not in language_set:
                     logging.debug(f"Skipping subtitle {s.language} because it's not requested")
                     continue
@@ -133,7 +143,9 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
                 else:
                     s_uploader = None
 
-                if original_format in (1, "1", "True", True):
+                if s.language in pairs:
+                    s.use_original_format = False
+                elif original_format in (1, "1", "True", True):
                     s.use_original_format = True
 
                 subtitles_list.append(
@@ -141,7 +153,7 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
                          orig_score=score,
                          score_without_hash=score_without_hash,
                          forced=str(s.language.forced),
-                         language=str(s.language.basename),
+                         language=pair_code(profile, s.language) or str(s.language.basename),
                          hearing_impaired=str(s.hearing_impaired),
                          provider=s.provider_name,
                          subtitle=subtitle_cache.store(s),
@@ -164,7 +176,7 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
 
 @update_pools
 def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provider, sceneName, title, media_type,
-                             use_original_format, profile_id, job_id=None):
+                             use_original_format, profile_id, job_id=None, replace_id=None):
     logging.debug(f'BAZARR Manually downloading Subtitles for this file: {path}')
 
     if settings.general.utf8_encode:
@@ -177,9 +189,18 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
         logging.error("BAZARR Subtitle not found in cache (expired or invalid ID)")
         return 'Subtitle not found in cache. Please search again.'
 
+    # Keep provider flags and cached results intact on retries.
+    subtitle = copy(subtitle)
+    subtitle.language = Language.rebuild(subtitle.language)
+    profile = get_profiles_list(profile_id=profile_id) if profile_id else None
+    code = pair_code(profile, Language.rebuild(subtitle.language, forced=True)) if forced == 'True' else None
+    if replace_id is not None and not code:
+        return 'The selected profile no longer accepts a replacement.'
+    if code and not explicit_forced(subtitle):
+        return 'Only explicit external forced subtitles can be used.'
+
     # check if trying to download HI for an excluded language
     if hi == 'True' and subtitle.hearing_impaired:
-        profile = get_profiles_list(profile_id=profile_id)
         lang_alpha2 = alpha2_from_alpha3(subtitle.language.alpha3)
         for item in profile['items']:
             if item['language'] == lang_alpha2 and item['forced'] == ('True' if subtitle.language.forced else 'False'):
@@ -196,15 +217,37 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
         subtitle.language.forced = True
     else:
         subtitle.language.forced = False
-    if use_original_format in (1, "1", "True", True):
+    if code:
+        subtitle.language.hi = False
+        subtitle.use_original_format = False
+    elif use_original_format in (1, "1", "True", True):
         subtitle.use_original_format = True
 
     subtitle.mods = get_array_from(settings.general.subzero_mods)
     video = get_video(force_unicode(path), title, sceneName, providers={provider}, media_type=media_type)
     if video:
+        variants = None
+        if code:
+            media_key = 'sonarrEpisodeId' if media_type == 'series' else 'radarrId'
+            source_id = getattr(subtitle, media_key, None)
+            if provider != subtitle.provider_name or (source_id and source_id != getattr(video, media_key, None)):
+                return 'The selected result does not belong to this media or provider.'
+            try:
+                variants = variant_search(video, media_type, subtitle.language, code, replace_id=replace_id)
+            except ValueError as error:
+                return str(error)
+            if variants.full:
+                return 'Both forced subtitles are present. Choose which file to replace.'
+            if not variants.try_id(subtitle):
+                return 'This forced subtitle has already been downloaded.'
         try:
             if provider:
-                download_subtitles([subtitle], _get_pool(media_type, profile_id))
+                pool = _get_pool(media_type, profile_id)
+                if variants:
+                    if not pool.download_subtitle(subtitle):
+                        return 'Failed to download the forced subtitle. Existing files were kept.'
+                else:
+                    download_subtitles([subtitle], pool)
                 logging.debug(f'BAZARR Subtitles file downloaded for this file: {path}')
             else:
                 logging.info("BAZARR All providers are throttled")
@@ -223,10 +266,11 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
                                                  single=settings.general.single_language,
                                                  tags=None,  # fixme
                                                  m49_language_tag=settings.general.use_m49_language_tag,
-                                                 directory=get_target_folder(path),
+                                                 directory=variants.directory if variants else get_target_folder(path),
                                                  chmod=chmod,
                                                  formats=(subtitle.format,),
-                                                 path_decoder=force_unicode)
+                                                 path_decoder=force_unicode,
+                                                 **({'variants': variants} if variants else {}))
             except Exception as e:
                 logging.exception(f'BAZARR Error saving Subtitles file to disk for this file {path}: {str(e)}')
                 return 'Error saving Subtitles file to disk'
@@ -244,6 +288,8 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
                             logging.debug(f"BAZARR unable to process this subtitles: {subtitle}")
                             continue
                 else:
+                    if variants:
+                        return 'No distinct valid SRT could be saved. Existing subtitles were kept.'
                     logging.error(
                         f"BAZARR Tried to manually download a Subtitles for file: {path} but we weren't able to do "
                         f"(probably throttled by {subtitle.provider_name}. Please retry later or select a Subtitles "
@@ -262,7 +308,7 @@ def _fail_manual_download_job(job_id, job_details, error_message):
 
 
 def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode_id, hi, forced, use_original_format,
-                                                selected_provider, subtitle, job_id=None):
+                                                selected_provider, subtitle, job_id=None, replace_id=None):
     if not job_id:
         return jobs_queue.add_job_from_function("Manually downloading Subtitles",is_progress=False)
 
@@ -296,7 +342,8 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
     try:
         result = manual_download_subtitle(episodePath, audio_language, hi, forced, subtitle, selected_provider,
                                           sceneName, title, 'series', use_original_format,
-                                          profile_id=get_profile_id(episode_id=sonarr_episode_id), job_id=job_id)
+                                          profile_id=get_profile_id(episode_id=sonarr_episode_id), job_id=job_id,
+                                          replace_id=replace_id)
     except OSError:
         _fail_manual_download_job(job_id=job_id, job_details=job_details,
                                   error_message='Unable to save subtitles file')
@@ -317,7 +364,7 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
 
 
 def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_original_format, selected_provider, subtitle,
-                                              job_id=None):
+                                              job_id=None, replace_id=None):
     if not job_id:
         return jobs_queue.add_job_from_function("Manually downloading Subtitles", is_progress=False)
 
@@ -344,7 +391,8 @@ def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_origina
     try:
         result = manual_download_subtitle(moviePath, audio_language, hi, forced, subtitle, selected_provider,
                                           sceneName, title, 'movie', use_original_format,
-                                          profile_id=get_profile_id(movie_id=radarr_id), job_id=job_id)
+                                          profile_id=get_profile_id(movie_id=radarr_id), job_id=job_id,
+                                          replace_id=replace_id)
     except OSError:
         _fail_manual_download_job(job_id=job_id, job_details=job_details,
                                   error_message='Unable to save subtitles file')

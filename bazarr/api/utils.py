@@ -13,9 +13,10 @@ from subliminal_patch import core
 
 from app.config import settings, base_url
 from languages.get_languages import language_from_alpha2, alpha3_from_alpha2
-from app.database import (get_audio_profile_languages, get_desired_languages, get_subtitles, database, TableEpisodes,
-                          TableShows, select)
+from app.database import (get_audio_profile_languages, get_desired_languages, get_profiles_list, get_subtitles,
+                          database, TableEpisodes, TableShows, select)
 from subtitles.pool import get_language_equals
+from subtitles.indexer.profile_requirements import get_desired_subtitles, variant_files, wants_pair
 from utilities.helper import bool_map, is_valid_apikey
 from subtitles.serialization import parse_missing_subtitles
 from utilities.path_mappings import path_mappings
@@ -145,7 +146,21 @@ def get_series_audio_languages(series_ids: list[int]) -> dict[int, list[str | No
     return {series_id: list(names) for series_id, names in languages.items()}
 
 
-def postprocess(item, subtitles=None):
+def forced_variant_progress(profile_id, subtitles, audio):
+    profile = get_profiles_list(profile_id=profile_id) if profile_id else None
+    if not isinstance(profile, dict):
+        return []
+    codes = {entry['code2'] for entry in audio or [] if isinstance(entry, dict)}
+    desired = get_desired_subtitles(profile.get('items') or [], lambda item: item['language'] in codes)
+    pairs = dict.fromkeys(item['language'] for item in desired if wants_pair(item))
+    if not pairs:
+        return []
+    equals = core._LanguageEquals(get_language_equals())
+    return [{'code2': code, 'ids': [sub['id'] for sub in variant_files(code, subtitles, equals)[:2]]}
+            for code in pairs]
+
+
+def postprocess(item, subtitles=None, include_variants=False):
     # Remove ffprobe_cache
     if item.get('radarrId'):
         path_replace = path_mappings.path_replace_movie
@@ -217,6 +232,9 @@ def postprocess(item, subtitles=None):
             item['subtitles'] = [x for x in item['subtitles'] if isinstance(x, dict) and x.get('path')]
 
     item['subtitles'] = sorted(item['subtitles'], key=lambda x: (x.get('name', ''), x.get('forced', False)))
+
+    if include_variants:
+        item['forced_variants'] = forced_variant_progress(item['profileId'], item['subtitles'], item.get('audio_language'))
 
     # Parse missing subtitles
     if item.get('missing_subtitles'):

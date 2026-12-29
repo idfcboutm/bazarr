@@ -25,6 +25,9 @@ export const Subtitle: FunctionComponent<Props> = ({
   const [opened, setOpen] = useState(false);
 
   const isEmbedded = subtitle.path === null;
+  const marker = subtitle.path?.match(
+    /\.Bazarr([12]-[\w-]+)\.[\w-]+\.forced\.srt$/i,
+  );
 
   const variant: MantineColor | undefined = useMemo(() => {
     if (opened && !isEmbedded) {
@@ -97,8 +100,9 @@ export const Subtitle: FunctionComponent<Props> = ({
         }
       }}
     >
-      <Badge variant={variant}>
+      <Badge variant={variant} title={subtitle.path ?? undefined}>
         <Language.Text value={subtitle} long={false}></Language.Text>
+        {marker && ` · ${marker[1]}`}
       </Badge>
     </SubtitleToolsMenu>
   );

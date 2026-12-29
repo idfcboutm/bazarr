@@ -1,11 +1,42 @@
 # coding=utf-8
 
 from subliminal_patch import core
+from subliminal_patch.variants import file_fingerprint
 
 from constants import HI_EXCLUDED
 from languages.custom_lang import CustomLanguage
 
 ANY_CUTOFF = 65535
+
+
+def wants_pair(item):
+    return (isinstance(item, dict) and item.get('variant_count') == 2
+            and str(item.get('forced')) == 'True' and str(item.get('hi', False)) == 'False')
+
+
+def variant_files(code, subtitles, lang_equals):
+    """Map unique usable SRT content to its indexed row, including forced language equivalents."""
+    files = {}
+    for sub in subtitles:
+        if not isinstance(sub, dict) or not (sub.get('path') or '').lower().endswith('.srt'):
+            continue
+        if (sub.get('embedded_track_id') is not None or str(sub.get('forced')) != 'True'
+                or str(sub.get('hi', False)) != 'False'):
+            continue
+        if sub.get('code2') != code:
+            expanded = expand_actual_subtitles(get_actual_subtitles([sub]), lang_equals)
+            if {'language': code, 'forced': 'True', 'hi': 'False'} not in expanded:
+                continue
+        value = file_fingerprint(sub['path'])
+        if value:
+            files.setdefault(value, sub)
+    return list(files.values())
+
+
+def _include_pairs(desired, actual, subtitles, lang_equals):
+    for item in desired:
+        if wants_pair(item) and item not in actual and len(variant_files(item['language'], subtitles, lang_equals)) >= 2:
+            actual.append(item)
 
 
 def get_desired_subtitles(profile_items, matches_audio):
@@ -26,6 +57,8 @@ def get_desired_subtitles(profile_items, matches_audio):
         desired_subtitles.append({'language': language_code,
                                   'forced': str(language.get('forced', False)),
                                   'hi': str(language.get('hi', False))})
+        if wants_pair(language):
+            desired_subtitles[-1]['variant_count'] = 2
     return desired_subtitles
 
 
@@ -99,6 +132,8 @@ def is_cutoff_met(cutoff_items, matches_audio, actual_subtitles, expanded_actual
         cutoff_language = {'language': cutoff_code,
                            'forced': cutoff_temp.get('forced', 'False'),
                            'hi': cutoff_temp.get('hi', 'False')}
+        if wants_pair(cutoff_temp):
+            cutoff_language['variant_count'] = 2
         if cutoff_temp.get('audio_only_include') == 'True' and not matches_audio(cutoff_temp):
             # We don't want subs in this language unless it matches
             # the audio. Don't use it to meet the cutoff.
@@ -174,6 +209,7 @@ def calculate_missing_subtitles(profile_items, cutoff_items, subtitles, matches_
     actual_subtitles = get_actual_subtitles(subtitles)
     expanded_actual_subtitles = expand_actual_subtitles(actual_subtitles, lang_equals)
     non_hi_languages = get_non_hi_languages(profile_items)
+    _include_pairs(desired_subtitles, actual_subtitles, subtitles, lang_equals)
 
     if is_cutoff_met(cutoff_items, matches_audio, actual_subtitles, expanded_actual_subtitles, non_hi_languages):
         return []
@@ -207,6 +243,7 @@ def calculate_enhanced_missing_subtitles(groups, cutoff, subtitles, matches_audi
             satisfied_group_ids.add(group.get('id'))
             continue
 
+        _include_pairs(entries, actual_subtitles, subtitles, lang_equals)
         entry_satisfied = [
             not _unsatisfied_entries([entry], actual_subtitles, expanded_actual_subtitles, non_hi_languages)
             for entry in entries

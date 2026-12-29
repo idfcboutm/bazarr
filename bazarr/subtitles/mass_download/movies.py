@@ -162,15 +162,15 @@ def movie_download_specific_subtitles(radarr_id, language, hi, forced, job_id=No
     audio_language = resolve_audio_language(get_audio_profile_languages(movieInfo.audio_language), fallback=None)
 
     try:
-        result = list(generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
+        results = list(generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
                                          sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
                                          job_id=job_id))
-        if isinstance(result, list) and len(result):
-            result = result[0]
+        if results:
             store_subtitles_movie(radarr_id)
-            history_log_movie(1, radarr_id, result)
-            if hasattr(result, 'message'):
-                send_notifications_movie(radarr_id, result.message)
+            for result in results:
+                history_log_movie(1, radarr_id, result)
+                if hasattr(result, 'message'):
+                    send_notifications_movie(radarr_id, result.message)
         else:
             event_stream(type='movie', payload=radarr_id)
             return '', 204

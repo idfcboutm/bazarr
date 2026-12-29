@@ -159,7 +159,7 @@ def test_scheduled_search_filters_excluded_media_before_pagination(
 def test_scheduled_search_keeps_each_failure_completion_time(
     kind, monkeypatch, wanted_module, row_factory, jobs_queue_factory, wanted_search_job, wanted_search_tables
 ):
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     for media_id in range(1, 4):
         overrides = {"radarrId": media_id} if kind == "movies" else {
@@ -186,7 +186,8 @@ def test_scheduled_search_keeps_each_failure_completion_time(
 
         @staticmethod
         def now():
-            return datetime.fromtimestamp(clock[0])
+            # A naive local time near the Unix epoch cannot round-trip on Windows.
+            return datetime.fromtimestamp(clock[0], tz=timezone.utc)
 
     def search(*args, **kwargs):
         kwargs["attempted_languages"].update(args[1])

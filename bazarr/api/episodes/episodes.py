@@ -33,6 +33,7 @@ class Episodes(Resource):
         'sonarrEpisodeId': fields.Integer(),
         'sonarrSeriesId': fields.Integer(),
         'subtitles': fields.Nested(get_subtitles_model),
+        'forced_variants': fields.List(fields.Raw),
         'title': fields.String(),
         'sceneName': fields.String(),
     })
@@ -90,4 +91,5 @@ class Episodes(Resource):
                 'title': x.title,
                 'sceneName': x.sceneName,
                 'profileId': x.profileId,  # required to filter desired subtitles when settings.general.embedded_subs_show_desired
-                }, subtitles=subtitles_map.get(x.sonarrEpisodeId, [])) for x in stmt_query], self.get_response_model, envelope='data')
+                }, subtitles=subtitles_map.get(x.sonarrEpisodeId, []), include_variants=True)
+                        for x in stmt_query], self.get_response_model, envelope='data')

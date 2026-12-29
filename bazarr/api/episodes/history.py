@@ -69,8 +69,8 @@ class EpisodesHistory(Resource):
 
         external_subtitles_sq = select(
             TableEpisodesSubtitles.sonarrEpisodeId,
-            func.min(TableEpisodesSubtitles.path).label('path')
-        ).group_by(TableEpisodesSubtitles.sonarrEpisodeId).subquery()
+            TableEpisodesSubtitles.path
+        ).distinct().subquery()
 
         query_conditions = [(TableEpisodes.title.is_not(None))]
         if episodeid:
@@ -105,8 +105,10 @@ class EpisodesHistory(Resource):
             .join(TableShows, onclause=TableHistory.sonarrSeriesId == TableShows.sonarrSeriesId) \
             .join(TableEpisodes, onclause=TableHistory.sonarrEpisodeId == TableEpisodes.sonarrEpisodeId) \
             .join(external_subtitles_sq,
-                  onclause=TableHistory.sonarrEpisodeId == external_subtitles_sq.c.sonarrEpisodeId, isouter=True) \
-            .join(blacklisted_subtitles, onclause=TableHistory.subs_id == blacklisted_subtitles.c.subs_id,
+                  onclause=(TableHistory.sonarrEpisodeId == external_subtitles_sq.c.sonarrEpisodeId) &
+                           (TableHistory.subtitles_path == external_subtitles_sq.c.path), isouter=True) \
+            .join(blacklisted_subtitles, onclause=(TableHistory.subs_id == blacklisted_subtitles.c.subs_id) &
+                                                       (TableHistory.provider == blacklisted_subtitles.c.provider),
                   isouter=True) \
             .where(reduce(operator.and_, query_conditions)) \
             .order_by(TableHistory.timestamp.desc())

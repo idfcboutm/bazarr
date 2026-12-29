@@ -261,15 +261,15 @@ def episode_download_specific_subtitles(sonarr_series_id, sonarr_episode_id, lan
     audio_language = resolve_audio_language(get_audio_profile_languages(episodeInfo.audio_language), fallback=None)
 
     try:
-        result = list(generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
+        results = list(generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
                                          title, 'series', profile_id=get_profile_id(episode_id=sonarr_episode_id),
                                          job_id=job_id))
-        if isinstance(result, list) and len(result):
-            result = result[0]
+        if results:
             store_subtitles(sonarr_episode_id)
-            history_log(1, sonarr_series_id, sonarr_episode_id, result)
-            if hasattr(result, 'message'):
-                send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
+            for result in results:
+                history_log(1, sonarr_series_id, sonarr_episode_id, result)
+                if hasattr(result, 'message'):
+                    send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
         else:
             event_stream(type='episode', payload=sonarr_episode_id)
             return '', 204

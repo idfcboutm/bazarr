@@ -82,6 +82,29 @@ const enhancedProfile: Language.Profile = {
 };
 
 describe("serializeProfileSubmission", () => {
+  it("preserves numeric forced counts in flat and grouped wire formats", () => {
+    const items = [
+      {
+        ...basicProfile.items[0],
+        forced: "True" as const,
+        variantCount: 2 as const,
+      },
+    ];
+    const expected = [
+      expect.objectContaining({ forced: "True", variant_count: 2 }),
+    ];
+    expect(
+      serializeProfileSubmission({ ...basicProfile, items }).items,
+    ).toEqual(expected);
+    expect(
+      serializeProfileSubmission({
+        ...enhancedProfile,
+        items,
+        groups: [{ id: 1, operator: "AND", items }],
+      }).items,
+    ).toEqual({ groups: [{ id: 1, operator: "AND", items: expected }] });
+  });
+
   it("sends a basic profile as a flat item list with snake case keys", () => {
     const submission = serializeProfileSubmission(basicProfile);
 

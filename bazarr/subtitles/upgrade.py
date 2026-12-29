@@ -6,7 +6,7 @@ import operator
 
 from datetime import datetime, timedelta
 from functools import reduce
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, case, or_
 
 from app.config import settings
 from constants import HI_EXCLUDED
@@ -142,7 +142,7 @@ def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
             episode['score'], settings.general.minimum_score, episode['score_out_of'] or MAX_SCORES['episode']
         )
 
-        result = list(generate_subtitles(path_mappings.path_replace(episode['video_path']),
+        results = list(generate_subtitles(path_mappings.path_replace(episode['video_path']),
                                          [(language, is_hi, is_forced)],
                                          audio_language,
                                          episode['sceneName'],
@@ -155,9 +155,7 @@ def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
                                              episode['subtitles_path']),
                                          job_id=job_id))
 
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
+        for result in results:
             store_subtitles(episode['sonarrEpisodeId'])
             history_log(3, episode['sonarrSeriesId'], episode['sonarrEpisodeId'], result,
                         upgraded_from_id=episode['original_id'] or episode['id'])  # we use or to handle None values on initial upgrade
@@ -256,7 +254,7 @@ def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
             movie['score'], settings.general.minimum_score_movie, movie['score_out_of'] or MAX_SCORES['movie']
         )
 
-        result = list(generate_subtitles(path_mappings.path_replace_movie(movie['video_path']),
+        results = list(generate_subtitles(path_mappings.path_replace_movie(movie['video_path']),
                                          [(language, is_hi, is_forced)],
                                          audio_language,
                                          movie['sceneName'],
@@ -268,9 +266,7 @@ def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
                                          previous_subtitles_to_delete=path_mappings.path_replace_movie(
                                              movie['subtitles_path']),
                                          job_id=job_id))
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
+        for result in results:
             store_subtitles_movie(movie['radarrId'])
             history_log_movie(3, movie['radarrId'], result, upgraded_from_id=movie['original_id'] or movie['id'])  # we use or to handle None values on initial upgrade
             if hasattr(result, 'message'):
@@ -322,6 +318,17 @@ def _upgrade_minimum_score(score, minimum_score, score_out_of):
         return None
 
 
+def _latest_subtitle_events(history, query_actions):
+    # A deletion or manual replacement supersedes only the event for this sidecar.
+    # IDs also disambiguate two saves within one timestamp.
+    forced = history.language.like('%:forced')
+    return (select(func.max(history.id).label('latest_id'))
+            .where(or_(history.action.in_([0, *query_actions]),
+                       and_(forced, history.action.in_([2, 4, 6]))))
+            .group_by(history.video_path, history.language, case((forced, history.subtitles_path)))
+            .subquery())
+
+
 def get_upgradable_episode_subtitles(history_id_list=None):
     if not settings.general.upgrade_subs:
         # return an empty set of rows
@@ -333,27 +340,7 @@ def get_upgradable_episode_subtitles(history_id_list=None):
     logging.debug(f"These actions are considered for subtitles upgrade: {query_actions}")
 
     logging.debug("Determining upgradable episode subtitles")
-    last_since_delete_subquery = (
-        select(TableHistory.video_path,
-               TableHistory.language,
-               func.max(TableHistory.id).label('last_delete_id'))
-        .group_by(TableHistory.video_path, TableHistory.language)
-        .where(TableHistory.action == 0)
-        .subquery()
-    )
-
-    max_id_timestamp = select(TableHistory.video_path,
-                              TableHistory.language,
-                              func.max(TableHistory.timestamp).label('timestamp')) \
-        .outerjoin(last_since_delete_subquery, onclause=and_(
-            TableHistory.video_path == last_since_delete_subquery.c.video_path,
-            TableHistory.language == last_since_delete_subquery.c.language)) \
-        .group_by(TableHistory.video_path, TableHistory.language) \
-        .where(and_(TableHistory.action.in_(query_actions),
-                    or_(last_since_delete_subquery.c.last_delete_id.is_(None),
-                        TableHistory.id > last_since_delete_subquery.c.last_delete_id))) \
-        .distinct() \
-        .subquery()
+    latest = _latest_subtitle_events(TableHistory, query_actions)
 
     upgradable_episodes_conditions = [(TableHistory.action.in_(query_actions)),
                                       (TableHistory.timestamp > minimum_timestamp),
@@ -368,9 +355,7 @@ def get_upgradable_episode_subtitles(history_id_list=None):
         .select_from(TableHistory)
         .join(TableShows, onclause=TableHistory.sonarrSeriesId == TableShows.sonarrSeriesId)
         .join(TableEpisodes, onclause=TableHistory.sonarrEpisodeId == TableEpisodes.sonarrEpisodeId)
-        .join(max_id_timestamp, onclause=and_(TableHistory.video_path == max_id_timestamp.c.video_path,
-                                              TableHistory.language == max_id_timestamp.c.language,
-                                              max_id_timestamp.c.timestamp == TableHistory.timestamp))
+        .join(latest, onclause=TableHistory.id == latest.c.latest_id)
         .where(reduce(operator.and_, upgradable_episodes_conditions))
         .order_by(TableHistory.timestamp.desc())) \
         .all()
@@ -415,27 +400,7 @@ def get_upgradable_movies_subtitles(history_id_list=None):
     logging.debug(f"These actions are considered for subtitles upgrade: {query_actions}")
 
     logging.debug("Determining upgradable movie subtitles")
-    last_since_delete_subquery = (
-        select(TableHistoryMovie.video_path,
-               TableHistoryMovie.language,
-               func.max(TableHistoryMovie.id).label('last_delete_id'))
-        .group_by(TableHistoryMovie.video_path, TableHistoryMovie.language)
-        .where(TableHistoryMovie.action == 0)
-        .subquery()
-    )
-
-    max_id_timestamp = select(TableHistoryMovie.video_path,
-                              TableHistoryMovie.language,
-                              func.max(TableHistoryMovie.timestamp).label('timestamp')) \
-        .outerjoin(last_since_delete_subquery, onclause=and_(
-            TableHistoryMovie.video_path == last_since_delete_subquery.c.video_path,
-            TableHistoryMovie.language == last_since_delete_subquery.c.language)) \
-        .group_by(TableHistoryMovie.video_path, TableHistoryMovie.language) \
-        .where(and_(TableHistoryMovie.action.in_(query_actions),
-                    or_(last_since_delete_subquery.c.last_delete_id.is_(None),
-                        TableHistoryMovie.id > last_since_delete_subquery.c.last_delete_id))) \
-        .distinct() \
-        .subquery()
+    latest = _latest_subtitle_events(TableHistoryMovie, query_actions)
 
     upgradable_movies_conditions = [(TableHistoryMovie.action.in_(query_actions)),
                                     (TableHistoryMovie.timestamp > minimum_timestamp),
@@ -449,9 +414,7 @@ def get_upgradable_movies_subtitles(history_id_list=None):
                TableHistoryMovie.upgradedFromId)
         .select_from(TableHistoryMovie)
         .join(TableMovies, onclause=TableHistoryMovie.radarrId == TableMovies.radarrId)
-        .join(max_id_timestamp, onclause=and_(TableHistoryMovie.video_path == max_id_timestamp.c.video_path,
-                                              TableHistoryMovie.language == max_id_timestamp.c.language,
-                                              max_id_timestamp.c.timestamp == TableHistoryMovie.timestamp))
+        .join(latest, onclause=TableHistoryMovie.id == latest.c.latest_id)
         .where(reduce(operator.and_, upgradable_movies_conditions))
         .order_by(TableHistoryMovie.timestamp.desc())) \
         .all()
