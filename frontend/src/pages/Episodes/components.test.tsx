@@ -85,7 +85,10 @@ describe("Subtitle", () => {
     renderSubtitle({
       subtitle: { ...externalSubtitle, code2: "de", forced: true, path },
     });
-    expect(screen.getByTitle(path)).toHaveTextContent("2-SubDL");
+    const badge = screen.getByTitle(path);
+    expect(badge).toHaveTextContent("de:Forced · 2-SubDL");
+    // A block-level language label pushes the source below the fixed-height badge.
+    expect(screen.getByText("de:Forced").tagName).toBe("SPAN");
   });
 
   it("renders an external subtitle", () => {

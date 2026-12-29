@@ -101,7 +101,7 @@ export const Subtitle: FunctionComponent<Props> = ({
       }}
     >
       <Badge variant={variant} title={subtitle.path ?? undefined}>
-        <Language.Text value={subtitle} long={false}></Language.Text>
+        <Language.Text value={subtitle} long={false} span />
         {marker && ` · ${marker[1]}`}
       </Badge>
     </SubtitleToolsMenu>
