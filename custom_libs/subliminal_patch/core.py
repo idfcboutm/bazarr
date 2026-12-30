@@ -24,7 +24,8 @@ from subliminal import refiner_manager
 from concurrent.futures import as_completed
 
 from .extensions import provider_registry
-from .exceptions import MustGetBlacklisted
+from .http import provider_context
+from .exceptions import MustGetBlacklisted, SubtitleNotSaved
 from .score import compute_score, MAX_SCORES
 from subliminal.utils import hash_napiprojekt, hash_opensubtitles, hash_shooter, hash_thesubdb
 from subliminal.video import VIDEO_EXTENSIONS, Video, Episode, Movie
@@ -33,8 +34,17 @@ from subliminal.core import guessit, ProviderPool, io, is_windows_special_path, 
 
 from subzero.language import Language, ENDSWITH_LANGUAGECODE_RE, FULL_LANGUAGE_LIST, m49_basename
 from .variants import MARKER, MAX_ATTEMPTS, explicit_forced
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from subliminal.subtitle import Subtitle
+from subzero.modification.mods import MAX_LINE_LENGTH
 
 logger = logging.getLogger(__name__)
+
+# Hearing-impaired preference passed to the download functions. The strings are the modes Bazarr sends; a plain bool
+# is accepted too and behaves like "don't prefer" (False) unless it is one of the strings below.
+HearingImpairedMode = Literal["don't prefer", "prefer", "force HI", "force non-HI"] | bool
 
 # may be absolute or relative paths; set to selected options
 CUSTOM_PATHS = []
@@ -60,11 +70,43 @@ HI_REGEX_WITH_PARENTHESIS = re.compile(r'[*¶♫♪].{3,}[*¶♫♪]|[\[\(\{].{3
 HI_REGEX_PARENTHESIS_EXCLUDED_LANGUAGES = ['ara', 'fas']
 
 
-def parse_for_hi_regex(subtitle_text, alpha3_language):
+def parse_for_hi_regex(subtitle_text: str, alpha3_language: str | None) -> bool:
+    """
+    Tell whether a subtitle text looks like it was made for hearing-impaired viewers.
+
+    The patterns quantify over the rest of the line, so they are quadratic in the length of a line. Each line is
+    checked on its own (the patterns never match across a newline anyway) and lines longer than
+    ``MAX_LINE_LENGTH`` are ignored, which keeps a crafted subtitle from freezing the whole process.
+
+    :param subtitle_text: full text of the subtitle.
+    :param alpha3_language: three-letter language code of the subtitle, or ``None``.
+    :return: ``True`` if a sound cue was found, ``False`` otherwise.
+    """
     if alpha3_language in HI_REGEX_PARENTHESIS_EXCLUDED_LANGUAGES:
-        return bool(re.search(HI_REGEX_WITHOUT_PARENTHESIS, subtitle_text))
+        pattern = HI_REGEX_WITHOUT_PARENTHESIS
     else:
-        return bool(re.search(HI_REGEX_WITH_PARENTHESIS, subtitle_text))
+        pattern = HI_REGEX_WITH_PARENTHESIS
+
+    return any(re.search(pattern, line) for line in subtitle_text.split('\n') if len(line) <= MAX_LINE_LENGTH)
+
+
+def is_hi_by_content(subtitle: 'Subtitle') -> bool:
+    """
+    Tell whether saving a downloaded subtitle would tag it hearing-impaired from its text.
+
+    This is the condition :func:`save_subtitles` applies. It is shared with the download loop, so a subtitle
+    that would be saved as HI can be rejected before it is accepted when HI is excluded.
+
+    :param subtitle: downloaded subtitle.
+    :return: ``True`` if the text has sound cues and the subtitle is a plain SRT that is not already HI, forced or
+        from the embedded provider, ``False`` otherwise.
+    """
+    language = subtitle.language
+    return bool(subtitle.text and subtitle.format == 'srt' and hasattr(language, 'hi') and not language.hi and
+                not getattr(language, 'forced', False) and
+                getattr(subtitle, 'provider_name', None) != 'embeddedsubtitles' and
+                parse_for_hi_regex(subtitle_text=subtitle.text,
+                                   alpha3_language=language.alpha3 if hasattr(language, 'alpha3') else None))
 
 
 def remove_crap_from_fn(fn):
@@ -113,7 +155,8 @@ class _ProviderConfigs(dict):
             logger.debug("Config changed. Restarting provider: %s", key)
             try:
                 provider = provider_registry[key](**registered_val)  # type: ignore
-                provider.initialize()
+                with provider_context(key):
+                    provider.initialize()
             except Exception as error:
                 self._pool.throttle_callback(key, error)
             else:
@@ -312,7 +355,8 @@ class SZProviderPool(ProviderPool):
         if name not in self.initialized_providers:
             logger.info('Initializing provider %s', name)
             provider = provider_registry[name](**self.provider_configs.get(name, {}))
-            provider.initialize()
+            with provider_context(name):
+                provider.initialize()
             self.initialized_providers[name] = provider
 
         return self.initialized_providers[name]
@@ -334,6 +378,11 @@ class SZProviderPool(ProviderPool):
         del self.initialized_providers[name]
 
     def list_subtitles_provider(self, provider, video, languages):
+        """Run :meth:`_list_subtitles_provider` with `provider` tracked for FlareSolverr routing."""
+        with provider_context(provider):
+            return self._list_subtitles_provider(provider, video, languages)
+
+    def _list_subtitles_provider(self, provider, video, languages):
         """List subtitles with a single provider.
 
         The video and languages are checked against the provider.
@@ -404,6 +453,8 @@ class SZProviderPool(ProviderPool):
                 s.radarrId = video.radarrId if hasattr(video, 'radarrId') else None
                 s.sonarrSeriesId = video.sonarrSeriesId if hasattr(video, 'sonarrSeriesId') else None
                 s.sonarrEpisodeId = video.sonarrEpisodeId if hasattr(video, 'sonarrEpisodeId') else None
+                s.sportarrLeagueId = video.sportarrLeagueId if hasattr(video, 'sportarrLeagueId') else None
+                s.sportsEventId = video.sportsEventId if hasattr(video, 'sportsEventId') else None
 
                 s.plex_media_fps = float(video.fps) if video.fps else None
                 out.append(s)
@@ -416,6 +467,8 @@ class SZProviderPool(ProviderPool):
                 'radarrId': video.radarrId if hasattr(video, 'radarrId') else None,
                 'sonarrSeriesId': video.sonarrSeriesId if hasattr(video, 'sonarrSeriesId') else None,
                 'sonarrEpisodeId': video.sonarrEpisodeId if hasattr(video, 'sonarrEpisodeId') else None,
+                'sportarrLeagueId': video.sportarrLeagueId if hasattr(video, 'sportarrLeagueId') else None,
+                'sportsEventId': video.sportsEventId if hasattr(video, 'sportsEventId') else None,
             }
             logger.exception('Unexpected error in provider %r: %s', provider, traceback.format_exc())
             self.throttle_callback(provider, e, ids=ids, language=list(languages)[0] if len(languages) else None)
@@ -460,6 +513,11 @@ class SZProviderPool(ProviderPool):
         return subtitles
 
     def download_subtitle(self, subtitle):
+        """Run :meth:`_download_subtitle` with the subtitle's provider tracked for FlareSolverr routing."""
+        with provider_context(subtitle.provider_name):
+            return self._download_subtitle(subtitle)
+
+    def _download_subtitle(self, subtitle):
         """Download `subtitle`'s :attr:`~subliminal.subtitle.Subtitle.content`.
 
         patch: add retry functionality
@@ -481,6 +539,8 @@ class SZProviderPool(ProviderPool):
             'radarrId': subtitle.radarrId if hasattr(subtitle, 'radarrId') else None,
             'sonarrSeriesId': subtitle.sonarrSeriesId if hasattr(subtitle, 'sonarrSeriesId') else None,
             'sonarrEpisodeId': subtitle.sonarrEpisodeId if hasattr(subtitle, 'sonarrEpisodeId') else None,
+            'sportarrLeagueId': subtitle.sportarrLeagueId if hasattr(subtitle, 'sportarrLeagueId') else None,
+            'sportsEventId': subtitle.sportsEventId if hasattr(subtitle, 'sportsEventId') else None,
         }
 
         # retry downloading on failure until settings' download retry limit hit
@@ -534,7 +594,8 @@ class SZProviderPool(ProviderPool):
 
         return True
 
-    def download_best_subtitles(self, subtitles, video, languages, min_score=0, hearing_impaired=False, only_one=False,
+    def download_best_subtitles(self, subtitles, video, languages, min_score=0,
+                                hearing_impaired: HearingImpairedMode = False, only_one=False,
                                 use_original_format=False, fallback_allowed=False, variants=None):
         """Download the best matching subtitles.
 
@@ -550,7 +611,9 @@ class SZProviderPool(ProviderPool):
         :param languages: languages to download.
         :type languages: set of :class:`~babelfish.language.Language`
         :param int min_score: minimum score for a subtitle to be downloaded.
-        :param bool hearing_impaired: hearing impaired preference.
+        :param hearing_impaired: hearing impaired preference: ``"don't prefer"``, ``"prefer"``, ``"force HI"``,
+            ``"force non-HI"``, or a bool (``False`` behaves like ``"don't prefer"``).
+        :type hearing_impaired: :data:`HearingImpairedMode`
         :param bool only_one: download only one subtitle, not one per language.
         :param bool use_original_format: preserve original subtitles format
         :return: downloaded subtitles.
@@ -654,6 +717,11 @@ class SZProviderPool(ProviderPool):
             logger.debug("%r: Trying to download subtitle with matches %s, score: %s; release(s): %s", subtitle,
                          matches, score, subtitle.release_info)
             if self.download_subtitle(subtitle):
+                # save_subtitles tags a text with sound cues as HI, which breaks an exclusion of HI
+                if hearing_impaired == "force non-HI" and is_hi_by_content(subtitle):
+                    logger.debug('%r: Skipping subtitle, its text has hearing-impaired cues and hearing-impaired is '
+                                 'excluded', subtitle)
+                    continue
                 if variants:
                     try:
                         if not variants.prepare(subtitle):
@@ -872,7 +940,8 @@ if is_windows_special_path:
     SZAsyncProviderPool = SZProviderPool
 
 
-def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, skip_hashing=False, hash_from=None):
+def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, skip_hashing=False, hash_from=None,
+               hash_cache=None):
     """Scan a video from a `path`.
 
     patch:
@@ -919,32 +988,40 @@ def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, ski
     # size and hashes
     if not skip_hashing:
         hash_path = hash_from or path
-        video.size = os.path.getsize(hash_path)
+        hash_stat = os.stat(hash_path)
+        video.size = hash_stat.st_size
+        def get_video_hash(hash_path, hash_stat, algorithm, calculate_hash):
+            if hash_cache is None or hash_from:
+                return calculate_hash(hash_path)
+            return hash_cache(hash_path, hash_stat, algorithm, calculate_hash)
         if video.size > 10485760:
             logger.debug('Size is %d', video.size)
             osub_hash = None
 
             if "bsplayer" in providers:
-                video.hashes['bsplayer'] = osub_hash = hash_opensubtitles(hash_path)
+                osub_hash = get_video_hash(hash_path, hash_stat, 'opensubtitles', hash_opensubtitles)
+                video.hashes['bsplayer'] = osub_hash
 
             if "opensubtitlescom" in providers:
-                video.hashes['opensubtitlescom'] = osub_hash = osub_hash or hash_opensubtitles(hash_path)
+                osub_hash = osub_hash or get_video_hash(hash_path, hash_stat, 'opensubtitles', hash_opensubtitles)
+                video.hashes['opensubtitlescom'] = osub_hash
 
             if "shooter" in providers:
-                video.hashes['shooter'] = hash_shooter(hash_path)
+                video.hashes['shooter'] = get_video_hash(hash_path, hash_stat, 'shooter', hash_shooter)
 
             if "thesubdb" in providers:
-                video.hashes['thesubdb'] = hash_thesubdb(hash_path)
+                video.hashes['thesubdb'] = get_video_hash(hash_path, hash_stat, 'thesubdb', hash_thesubdb)
 
             if "napiprojekt" in providers:
                 try:
-                    video.hashes['napiprojekt'] = hash_napiprojekt(hash_path)
+                    video.hashes['napiprojekt'] = get_video_hash(hash_path, hash_stat, 'napiprojekt', hash_napiprojekt)
                 except MemoryError:
                     logger.warning(u"Couldn't compute napiprojekt hash for %s", hash_path)
 
             if "napisy24" in providers:
                 # Napisy24 uses the same hash as opensubtitles
-                video.hashes['napisy24'] = osub_hash or hash_opensubtitles(hash_path)
+                video.hashes['napisy24'] = osub_hash or get_video_hash(
+                    hash_path, hash_stat, 'opensubtitles', hash_opensubtitles)
 
             logger.debug('Computed hashes %r', video.hashes)
         else:
@@ -1149,8 +1226,8 @@ def download_subtitles(subtitles, pool_class=ProviderPool, **kwargs):
             pool.download_subtitle(subtitle)
 
 
-def download_best_subtitles(videos, languages, min_score=0, hearing_impaired=False, only_one=False,
-                            pool_class=ProviderPool, throttle_time=0, **kwargs):
+def download_best_subtitles(videos, languages, min_score=0, hearing_impaired: HearingImpairedMode = False,
+                            only_one=False, pool_class=ProviderPool, throttle_time=0, **kwargs):
     r"""List and download the best matching subtitles.
 
     The `videos` must pass the `languages` and `undefined` (`only_one`) checks of :func:`check_video`.
@@ -1160,7 +1237,8 @@ def download_best_subtitles(videos, languages, min_score=0, hearing_impaired=Fal
     :param languages: languages to download.
     :type languages: set of :class:`~babelfish.language.Language`
     :param int min_score: minimum score for a subtitle to be downloaded.
-    :param bool hearing_impaired: hearing impaired preference.
+    :param hearing_impaired: hearing impaired preference, see :data:`HearingImpairedMode`.
+    :type hearing_impaired: :data:`HearingImpairedMode`
     :param bool only_one: download only one subtitle, not one per language.
     :param pool_class: class to use as provider pool.
     :type pool_class: :class:`ProviderPool`, :class:`AsyncProviderPool` or similar
@@ -1287,12 +1365,7 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
         # inspected, so a track the container does not flag is never renamed to .hi.
         # Forced subtitles are never tagged HI: their bracketed cues and lyrics are not HI markers, and
         # a .hi tag would make the upgrade job treat them as normal subtitles.
-        if (subtitle.text and subtitle.format == 'srt' and (hasattr(subtitle.language, 'hi') and
-                                                            not subtitle.language.hi) and
-                not getattr(subtitle.language, 'forced', False) and
-                getattr(subtitle, 'provider_name', None) != 'embeddedsubtitles' and
-                parse_for_hi_regex(subtitle_text=subtitle.text, alpha3_language=subtitle.language.alpha3 if
-                                   (hasattr(subtitle, 'language') and hasattr(subtitle.language, 'alpha3')) else None)):
+        if is_hi_by_content(subtitle):
             subtitle.language.hi = True
 
         # check if HI mods will be used to get the proper name for the subtitles file
@@ -1337,6 +1410,8 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
                 subtitle.storage_path = subtitle_path
             else:
                 logger.error(u"Something went wrong when getting modified subtitle for %s", subtitle)
+                # Returning it as saved would add a file that doesn't exist to the history.
+                raise SubtitleNotSaved(subtitle)
 
         # change chmod if requested
         if chmod:

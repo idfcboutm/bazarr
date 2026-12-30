@@ -1,13 +1,15 @@
 import { FunctionComponent, useState } from "react";
-import { Group as MantineGroup } from "@mantine/core";
+import { Alert, Group as MantineGroup } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
   faCheck,
   faClipboard,
   faSync,
+  faTriangleExclamation,
 } from "@fortawesome/free-solid-svg-icons";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { range } from "lodash";
-import { useSystemStatus } from "@/apis/hooks";
+import { useSystemSettings, useSystemStatus } from "@/apis/hooks";
 import {
   Action,
   Check,
@@ -23,7 +25,11 @@ import {
 } from "@/pages/Settings/components";
 import { toggleState } from "@/utilities";
 import ExternalWebhookSelector from "./ExternalWebhookSelector";
-import { proxyOptions, securityOptions } from "./options";
+import {
+  externalSecurityOption,
+  proxyOptions,
+  securityOptions,
+} from "./options";
 
 const characters = "abcdef0123456789";
 const settingApiKey = "settings-auth-apikey";
@@ -37,6 +43,7 @@ const generateApiKey = () => {
 
 const SettingsGeneralView: FunctionComponent = () => {
   const { data: status } = useSystemStatus();
+  const { data: settings } = useSystemSettings();
   const [copied, setCopy] = useState(false);
 
   const clipboard = useClipboard();
@@ -63,7 +70,8 @@ const SettingsGeneralView: FunctionComponent = () => {
           Host names Bazarr answers to, for example bazarr.lan or .example.lan
           for a domain and its subdomains. Requests for other host names get 400
           Bad Request. The listen address is always included. An empty list
-          accepts any host name, which leaves Bazarr open to DNS rebinding.
+          accepts any host name, which leaves Bazarr open to DNS rebinding when
+          authentication is disabled.
         </Message>
         <Number
           label="Port"
@@ -95,7 +103,12 @@ const SettingsGeneralView: FunctionComponent = () => {
         <Selector
           label="Authentication"
           clearable
-          options={securityOptions}
+          options={
+            // Can only be enabled from config.yaml, like in Sonarr and Radarr
+            settings?.auth.type === "external"
+              ? [...securityOptions, externalSecurityOption]
+              : securityOptions
+          }
           placeholder="No Authentication"
           settingKey="settings-auth-type"
         ></Selector>
@@ -121,13 +134,41 @@ const SettingsGeneralView: FunctionComponent = () => {
         </CollapseBox>
         <CollapseBox
           settingKey="settings-auth-type"
+          on={(value) => value === "external"}
+        >
+          <Message>
+            Bazarr does not ask for a login and gives full access to anyone who
+            can reach it. Use this only when a reverse proxy authenticates every
+            request and Bazarr cannot be reached without going through it. Once
+            changed, it can only be set again from config.yaml.
+          </Message>
+        </CollapseBox>
+        <CollapseBox
+          settingKey="settings-auth-type"
           on={(value) => value === "oidc"}
         >
+          {status?.oidc_insecure_transport && (
+            <Alert
+              variant="light"
+              color="warning"
+              title="Insecure transport enabled"
+              icon={<FontAwesomeIcon icon={faTriangleExclamation} />}
+            >
+              OAUTHLIB_INSECURE_TRANSPORT is active on the server. OIDC traffic
+              and session cookies are not protected by TLS on plain HTTP
+              requests. Use this only on a trusted network, such as behind a
+              VPN.
+            </Alert>
+          )}
           <Message>
             OIDC disables local password login. API keys continue to work.
           </Message>
           <Text label="Issuer URL" settingKey="settings-auth-oidc_issuer" />
-          <Message>HTTPS issuer URL from your OpenID Connect provider.</Message>
+          <Message>
+            HTTPS issuer URL from your OpenID Connect provider. http:// is
+            allowed only when the server runs with OAUTHLIB_INSECURE_TRANSPORT
+            set.
+          </Message>
           <Text label="Client ID" settingKey="settings-auth-oidc_client_id" />
           <Text
             label="Redirect URI"
@@ -135,8 +176,10 @@ const SettingsGeneralView: FunctionComponent = () => {
           />
           <Message>
             Your public HTTPS Bazarr URL followed by /auth/oidc/callback.
-            Include the base URL, if configured, and register this exact URI
-            with your provider. The client must support PKCE with S256.
+            http:// is allowed only when the server runs with
+            OAUTHLIB_INSECURE_TRANSPORT set. Include the base URL, if
+            configured, and register this exact URI with your provider. The
+            client must support PKCE with S256.
           </Message>
           <Chips
             label="Allowed subjects"
@@ -155,6 +198,13 @@ const SettingsGeneralView: FunctionComponent = () => {
             Leave blank for a public client. For a confidential client, supply
             the secret through this file or the BAZARR_OIDC_CLIENT_SECRET
             environment variable.
+          </Message>
+          <Message>
+            OAUTHLIB_INSECURE_TRANSPORT is set in the environment of the Bazarr
+            process; it cannot be set from this page. When set, OIDC endpoints
+            and the redirect URI may use http://, and session cookies are not
+            marked Secure on plain HTTP requests. Use it only on a trusted
+            network, such as behind a VPN.
           </Message>
         </CollapseBox>
         <Text

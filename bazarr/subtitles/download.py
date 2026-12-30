@@ -10,14 +10,16 @@ from subzero.language import Language
 from subliminal_patch.core import save_subtitles
 from subliminal_patch.variants import MARKER
 from subliminal_patch.core_persistent import download_best_subtitles
+from subliminal_patch.exceptions import SubtitleNotSaved
 
 from app.config import settings, get_array_from
-from app.database import (TableEpisodes, TableMovies, TableMissingSubtitles, database, select, get_profiles_list,
-                          get_subtitles)
+from app.database import (TableEpisodes, TableMovies, TableSportsEvents, TableMissingSubtitles, database, select, get_profiles_list,
+                          get_subtitles, get_sports_subtitles)
 from app.jobs_queue import jobs_queue
 from constants import HI_EXCLUDED
 from utilities.path_mappings import path_mappings
 from utilities.helper import get_target_folder, force_unicode
+from languages.custom_lang import CustomLanguage
 from languages.get_languages import alpha3_from_alpha2, alpha2_from_alpha3
 from subtitles.serialization import parse_missing_subtitles, missing_subtitle_to_language_tuple
 
@@ -41,6 +43,11 @@ def _find_embedded_fallback_source(video, source_language, media_type):
         if not episode_id:
             return None
         subtitles = get_subtitles(sonarr_episode_id=episode_id)
+    elif media_type == 'sports':
+        sports_event_id = getattr(video, 'sportsEventId', None)
+        if not sports_event_id:
+            return None
+        subtitles = get_sports_subtitles(sports_event_id=sports_event_id)
     else:
         radarr_id = getattr(video, 'radarrId', None)
         if not radarr_id:
@@ -52,7 +59,8 @@ def _find_embedded_fallback_source(video, source_language, media_type):
 
 
 def _translate_fallback_source(video_path, source_srt_file, from_lang, to_lang, forced, hi, media_type,
-                               sonarr_series_id, sonarr_episode_id, radarr_id, original_format, job_id):
+                               sonarr_series_id, sonarr_episode_id, radarr_id, original_format, job_id,
+                               sportarr_league_id=None, sports_event_id=None):
     translated_path = translate_subtitles_file(
         video_path=video_path,
         source_srt_file=source_srt_file,
@@ -66,12 +74,17 @@ def _translate_fallback_source(video_path, source_srt_file, from_lang, to_lang, 
         radarr_id=radarr_id,
         metadata=None,
         original_format=original_format,
-        job_id=job_id)
+        job_id=job_id,
+        sportarr_league_id=sportarr_league_id,
+        sports_event_id=sports_event_id)
     if translated_path:
         from subtitles.indexer.series import store_subtitles
         from subtitles.indexer.movies import store_subtitles_movie
+        from subtitles.indexer.sports import store_subtitles_sports
         if media_type == 'episode':
             store_subtitles(sonarr_episode_id)
+        elif media_type == 'sports':
+            store_subtitles_sports(sports_event_id)
         else:
             store_subtitles_movie(radarr_id)
     return translated_path
@@ -79,7 +92,8 @@ def _translate_fallback_source(video_path, source_srt_file, from_lang, to_lang, 
 
 def _extract_and_translate_embedded_fallback(subtitles_id, video_path, from_lang, to_lang, forced, hi,
                                              media_type, sonarr_series_id, sonarr_episode_id, radarr_id,
-                                             original_format, job_id=None):
+                                             original_format, job_id=None, sportarr_league_id=None,
+                                             sports_event_id=None):
     """Extract an indexed embedded track with Bazarr's shared helper, then translate it."""
     if not job_id:
         jobs_queue.add_job_from_function(
@@ -106,14 +120,34 @@ def _extract_and_translate_embedded_fallback(subtitles_id, video_path, from_lang
                                       sonarr_episode_id=sonarr_episode_id,
                                       radarr_id=radarr_id,
                                       original_format=original_format,
-                                      job_id=job_id)
+                                      job_id=job_id,
+                                      sportarr_league_id=sportarr_league_id,
+                                      sports_event_id=sports_event_id)
+
+
+def _profile_code2(language: Language) -> str:
+    """Return the code2 of a language as profiles, the translator and the HI/forced lookup use it.
+
+    A custom language returns its own code (pb, zt or ea). Any other language returns the alpha2 of its alpha3.
+    ``alpha2_from_alpha3`` alone would turn Portuguese (Brazil) into pt.
+
+    :param language: The subzero Language object to convert.
+    :return: The two-letter code used in profiles.
+    """
+    custom = CustomLanguage.from_value(language.basename, "language")
+    return custom.alpha2 if custom else alpha2_from_alpha3(language.alpha3)
+
+
+def _translation_media_type(media_type):
+    # The translation tools name a series item an episode.
+    return {'series': 'episode', 'sports': 'sports'}.get(media_type, 'movie')
 
 
 @update_pools
 def generate_subtitles(path, languages, audio_language, sceneName, title, media_type, profile_id,
                        forced_minimum_score=None, is_upgrade=False, check_if_still_required=False,
                        previous_subtitles_to_delete=None, job_id=None, fallback_allowed=False,
-                       attempted_languages=None):
+                       attempted_languages=None, media_id=None):
     if not languages:
         return None
 
@@ -143,13 +177,17 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
     _set_forced_providers(pool=pool, also_forced=also_forced, forced_required=forced_required)
 
     try:
-        video = get_video(force_unicode(path), title, sceneName, providers=providers, media_type=media_type)
+        video = get_video(force_unicode(path), title, sceneName, providers=providers, media_type=media_type,
+                          media_id=media_id)
     except ValueError as e:
         logging.exception(f'BAZARR Unable to get video object for {path}: {e}')
         return None
 
     if video:
-        minimum_score = settings.general.minimum_score
+        if media_type == 'sports':
+            minimum_score = settings.general.minimum_score_sports
+        else:
+            minimum_score = settings.general.minimum_score
         minimum_score_movie = settings.general.minimum_score_movie
         min_score, max_score, scores = _get_scores(media_type, minimum_score_movie, minimum_score)
 
@@ -171,10 +209,10 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                         attempted_languages.add(language_items_by_object[language])
 
                     # resolve per-language hearing_impaired mode from profile
-                    lang_alpha2 = alpha2_from_alpha3(language.alpha3)
+                    profile_code2 = _profile_code2(language)
                     hi_mode = "don't prefer"
                     for item in profile['items']:
-                        if item['language'] == lang_alpha2 \
+                        if item['language'] == profile_code2 \
                                 and item['forced'] == ("True" if language.forced else "False") \
                                 and (item['hi'] == "True") == bool(language.hi):
                             if item['hi'] == "True":
@@ -183,6 +221,9 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                 hi_mode = "force non-HI"
                             break
 
+                    # the translation fallback targets the profile language itself (pb, not pt)
+                    fallback_to_lang = _profile_code2(language)
+
                     try:
                         downloaded_subtitles = None
                         variants = None
@@ -190,7 +231,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                         # Upgrades must retain slot identity even after reducing a profile to one version.
                         if is_upgrade and language.forced and previous_subtitles_to_delete and MARKER.search(
                                 os.path.basename(previous_subtitles_to_delete).rsplit('.', 3)[0]):
-                            code = code or lang_alpha2
+                            code = code or profile_code2
                         if code:
                             variants = variant_search(video, media_type, language, code,
                                                       replace_path=previous_subtitles_to_delete if is_upgrade else None)
@@ -228,9 +269,12 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             if variants and variants.decode_errors:
                                 _blacklist_unusable_subtitles(video, variants.decode_errors, media_type, language)
 
-                        if (not variants and not (downloaded_subtitles and any(downloaded_subtitles.values())) and
+                        # An upgrade only looks for a better provider subtitle. A translation is never an upgrade of
+                        # the existing subtitle, so the fallback is not used.
+                        if (not variants and not is_upgrade and
+                                not (downloaded_subtitles and any(downloaded_subtitles.values())) and
                                 settings.translator.translate_fallback_enabled and
-                                lang_alpha2 != settings.translator.translate_fallback_source_language):
+                                fallback_to_lang != settings.translator.translate_fallback_source_language):
                             downloaded_subtitles = download_best_subtitles(
                                 videos={video},
                                 languages={Language(alpha3_from_alpha2(settings.translator.translate_fallback_source_language))},
@@ -242,7 +286,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             if downloaded_subtitles and any(downloaded_subtitles.values()):
                                 logging.info(f'BAZARR translating fallback subtitle '
                                              f'{settings.translator.translate_fallback_source_language} to '
-                                             f'{alpha2_from_alpha3(language.alpha3)}')
+                                             f'{fallback_to_lang}')
                             else:
                                 embedded_source = _find_embedded_fallback_source(
                                     video,
@@ -254,20 +298,22 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                             subtitles_id=embedded_source['id'],
                                             video_path=path,
                                             from_lang=settings.translator.translate_fallback_source_language,
-                                            to_lang=alpha2_from_alpha3(language.alpha3),
+                                            to_lang=fallback_to_lang,
                                             forced=language.forced,
                                             hi=language.hi,
-                                            media_type='episode' if media_type == 'series' else 'movie',
+                                            media_type=_translation_media_type(media_type),
                                             sonarr_series_id=getattr(video, 'sonarrSeriesId', None),
                                             sonarr_episode_id=getattr(video, 'sonarrEpisodeId', None),
                                             radarr_id=getattr(video, 'radarrId', None),
+                                            sportarr_league_id=getattr(video, 'sportarrLeagueId', None),
+                                            sports_event_id=getattr(video, 'sportsEventId', None),
                                             original_format=original_format in (1, "1", "True", True),
                                             job_id=job_id)
                                         if translated_path:
                                             saved_any = True
                                             logging.info(f'BAZARR translating embedded fallback subtitle '
                                                          f'{settings.translator.translate_fallback_source_language} to '
-                                                         f'{alpha2_from_alpha3(language.alpha3)}')
+                                                         f'{fallback_to_lang}')
                                     except Exception:
                                         logging.exception('BAZARR failed translating embedded fallback subtitle')
                                     # The extractor has already saved and indexed the source file. Do not
@@ -303,12 +349,13 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                                              path_decoder=force_unicode,
                                                              **({'variants': variants} if variants else {})
                                                              )
-                        # for decode/reencode errors ONLY, add the subtitles file to the blacklist so they're not re-tried endlessly.
-                        # Purposely only catches UnicodeError as an IO error etc should not blacklist a file. UnicodeError handles
-                        # UnicodeEncodeError, UnicodeDecodeError and UnicodeTranslateError cases.
-                        except UnicodeError as e:
+                        # for decode/reencode errors and subtitles the mods can't parse ONLY, add the subtitles file to the
+                        # blacklist so they're not re-tried endlessly. Purposely doesn't catch anything else as an IO error etc
+                        # should not blacklist a file. UnicodeError handles UnicodeEncodeError, UnicodeDecodeError and
+                        # UnicodeTranslateError cases.
+                        except (UnicodeError, SubtitleNotSaved) as e:
                             logging.exception(
-                                f'BAZARR Cannot decode Subtitles file for this file {path}: {str(e)}')
+                                f'BAZARR Cannot decode or parse Subtitles file for this file {path}: {str(e)}')
                             _blacklist_unusable_subtitles(video, subtitles, media_type, language,
                                                           getattr(e, 'bazarr_failed_subtitle', None))
                         except Exception as e:
@@ -317,14 +364,16 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                         else:
                             saved_any = saved_any or bool(saved_subtitles)
                             # Remove the replaced subtitle only once its replacement is on disk, and never when
-                            # the upgrade wrote to the same path.
-                            if not variants and is_upgrade and previous_subtitles_to_delete and saved_subtitles:
-                                _remove_superseded_subtitle(previous_subtitles_to_delete, saved_subtitles,
+                            # the upgrade wrote to the same path. Only a subtitle in the language being upgraded
+                            # replaces it, never one in another language (such as a fallback source).
+                            replacements = [s for s in saved_subtitles if s.language.basename == language.basename]
+                            if not variants and is_upgrade and previous_subtitles_to_delete and replacements:
+                                _remove_superseded_subtitle(previous_subtitles_to_delete, replacements,
                                                             subtitle_formats)
                             for subtitle in saved_subtitles:
                                 if (not variants and settings.translator.translate_fallback_enabled and
-                                        lang_alpha2 != settings.translator.translate_fallback_source_language and
-                                        alpha2_from_alpha3(subtitle.language.alpha3) ==
+                                        fallback_to_lang != settings.translator.translate_fallback_source_language and
+                                        _profile_code2(subtitle.language) ==
                                         settings.translator.translate_fallback_source_language):
                                     try:
                                         fallback_source = subtitle.storage_path
@@ -332,13 +381,15 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                             video_path=path,
                                             source_srt_file=fallback_source,
                                             from_lang=settings.translator.translate_fallback_source_language,
-                                            to_lang=alpha2_from_alpha3(language.alpha3),
+                                            to_lang=fallback_to_lang,
                                             forced=language.forced,
                                             hi=language.hi,
-                                            media_type='episode' if media_type == 'series' else 'movie',
+                                            media_type=_translation_media_type(media_type),
                                             sonarr_series_id=getattr(video, 'sonarrSeriesId', None),
                                             sonarr_episode_id=getattr(video, 'sonarrEpisodeId', None),
                                             radarr_id=getattr(video, 'radarrId', None),
+                                            sportarr_league_id=getattr(video, 'sportarrLeagueId', None),
+                                            sports_event_id=getattr(video, 'sportsEventId', None),
                                             original_format=original_format in (1, "1", "True", True),
                                             job_id=job_id)
                                     except Exception:
@@ -374,18 +425,20 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
 
 
 def _blacklist_unusable_subtitles(video, subtitles, media_type, language, failed_subtitle=None):
-    # A subtitle we cannot decode will be downloaded and fail to save again,
+    # A subtitle we cannot decode or parse will be downloaded and fail to save again,
     # so record it as bad rather than retrying it forever.
     ids = {
         'radarrId': getattr(video, 'radarrId', None),
         'sonarrSeriesId': getattr(video, 'sonarrSeriesId', None),
         'sonarrEpisodeId': getattr(video, 'sonarrEpisodeId', None),
+        'sportarrLeagueId': getattr(video, 'sportarrLeagueId', None),
+        'sportsEventId': getattr(video, 'sportsEventId', None),
     }
 
     # save_subtitles tags the exception with the subtitle it choked on. Without
     # that tag we cannot tell which one failed, so fall back to the whole batch.
     for subtitle in [failed_subtitle] if failed_subtitle is not None else subtitles:
-        logging.info(f'BAZARR blacklisting undecodable subtitle {subtitle.id} from {subtitle.provider_name}')
+        logging.info(f'BAZARR blacklisting unusable subtitle {subtitle.id} from {subtitle.provider_name}')
         blacklist_subtitle(subtitle.provider_name, subtitle.id, media_type, ids, language)
 
 
@@ -468,6 +521,14 @@ def parse_language_object(language):
         return language
 
 
+def _reverse_path(path, media_type):
+    if media_type == 'series':
+        return path_mappings.path_replace_reverse(path)
+    elif media_type == 'sports':
+        return path_mappings.path_replace_reverse_sports(path)
+    return path_mappings.path_replace_reverse_movie(path)
+
+
 def reload_missing_languages_from_db(path, media_type):
     """Reload the current normalized missing-language rows for a media path."""
     if media_type == 'series':
@@ -476,6 +537,12 @@ def reload_missing_languages_from_db(path, media_type):
             .where(TableEpisodes.path == path_mappings.path_replace_reverse(path)))\
             .first()
         media_id = confirmed_missing_subs.sonarrEpisodeId if confirmed_missing_subs else None
+    elif media_type == 'sports':
+        confirmed_missing_subs = database.execute(
+            select(TableSportsEvents.id)
+            .where(TableSportsEvents.path == path_mappings.path_replace_reverse_sports(path)))\
+            .first()
+        media_id = confirmed_missing_subs.id if confirmed_missing_subs else None
     else:
         confirmed_missing_subs = database.execute(
             select(TableMovies.radarrId)
@@ -484,8 +551,7 @@ def reload_missing_languages_from_db(path, media_type):
         media_id = confirmed_missing_subs.radarrId if confirmed_missing_subs else None
 
     if not confirmed_missing_subs:
-        reversed_path = path_mappings.path_replace_reverse(path) if media_type == 'series' else \
-            path_mappings.path_replace_reverse_movie(path)
+        reversed_path = _reverse_path(path, media_type)
         logging.debug(f"BAZARR no media with this path have been found in database: {reversed_path}")
         return []
 

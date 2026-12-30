@@ -8,7 +8,7 @@ from dynaconf.validator import ValidationError
 
 from api.utils import None_Keys
 from app.database import TableLanguagesProfiles, TableSettingsLanguages, TableSettingsNotifier, \
-    update_profile_id_list, database, insert, update, delete, select, PROFILE_TYPE_BASIC, PROFILE_TYPE_ENHANCED
+    update_profile_id_list, database, insert, update, delete, select, PROFILE_TYPE_ENHANCED
 from app.event_handler import event_stream
 from app.host_check import lockout_message
 from app.proxy_headers import trusted_proxy_error
@@ -16,6 +16,7 @@ from app.config import settings, save_settings, get_settings
 from app.scheduler import scheduler
 from subtitles.indexer.series import list_missing_subtitles
 from subtitles.indexer.movies import list_missing_subtitles_movies
+from subtitles.indexer.sports import list_missing_subtitles_sports
 
 from ..utils import authenticate
 
@@ -43,6 +44,12 @@ def _enhanced_item_error(item):
     for field in ('forced', 'audio_exclude', 'audio_only_include'):
         if item.get(field) not in ITEM_BOOLEAN_VALUES:
             return f"language {item['id']} has an invalid {field} value"
+    if 'variant_count' in item:
+        count = item['variant_count']
+        if not _is_int(count) or count not in (1, 2):
+            return 'variant_count must be 1 or 2'
+        if count == 2 and (item['forced'] != 'True' or item['hi'] != 'False'):
+            return 'two variants require a forced, non-HI language'
     return None
 
 
@@ -86,28 +93,16 @@ def validate_languages_profiles(profiles):
     """
     Return an error message for the first invalid profile, or None if all are valid.
 
-    Legacy basic profiles only need validation of the optional variant setting.
+    Every profile must be an enhanced profile.
     """
     for profile in profiles:
         name = profile.get('name')
-        profile_type = profile.get('profileType', PROFILE_TYPE_BASIC)
-        if profile_type not in (PROFILE_TYPE_BASIC, PROFILE_TYPE_ENHANCED):
-            return f'Languages profile {name!r} has an unknown profile type {profile_type!r}'
-        if profile_type == PROFILE_TYPE_ENHANCED:
-            error = _enhanced_profile_error(profile)
-            if error:
-                return f'Languages profile {name!r} is invalid: {error}'
-            items = [item for group in profile['items']['groups'] for item in group['items']]
-        else:
-            items = profile.get('items') or []
-        for item in items:
-            if not isinstance(item, dict) or 'variant_count' not in item:
-                continue
-            count = item['variant_count']
-            if not _is_int(count) or count not in (1, 2):
-                return f'Languages profile {name!r}: variant_count must be 1 or 2'
-            if count == 2 and (str(item.get('forced')) != 'True' or str(item.get('hi', False)) != 'False'):
-                return f'Languages profile {name!r}: two variants require a forced, non-HI language'
+        profile_type = profile.get('profileType', PROFILE_TYPE_ENHANCED)
+        if profile_type != PROFILE_TYPE_ENHANCED:
+            return f'Languages profile {name!r} has an unsupported profile type {profile_type!r}'
+        error = _enhanced_profile_error(profile)
+        if error:
+            return f'Languages profile {name!r} is invalid: {error}'
     return None
 
 
@@ -184,7 +179,7 @@ class SystemSettings(Resource):
                             originalFormat=int(item['originalFormat']) if item['originalFormat'] not in None_Keys else
                             None,
                             tag=item['tag'] if 'tag' in item else None,
-                            profileType=item.get('profileType', PROFILE_TYPE_BASIC),
+                            profileType=item.get('profileType', PROFILE_TYPE_ENHANCED),
                         )
                         .where(TableLanguagesProfiles.profileId == item['profileId']))
                     existing.remove(item['profileId'])
@@ -202,7 +197,7 @@ class SystemSettings(Resource):
                             originalFormat=int(item['originalFormat']) if item['originalFormat'] not in None_Keys else
                             None,
                             tag=item['tag'] if 'tag' in item else None,
-                            profileType=item.get('profileType', PROFILE_TYPE_BASIC),
+                            profileType=item.get('profileType', PROFILE_TYPE_ENHANCED),
                         ))
             for profileId in existing:
                 # Remove deleted profiles
@@ -219,6 +214,8 @@ class SystemSettings(Resource):
                 list_missing_subtitles()
             if settings.general.use_radarr:
                 list_missing_subtitles_movies()
+            if settings.general.use_sportarr:
+                list_missing_subtitles_sports()
 
         # Update Notification
         notifications = request.form.getlist('notifications-providers')

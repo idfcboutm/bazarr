@@ -45,6 +45,7 @@ export const Subtitle: FunctionComponent<Props> = ({
     if (!missing) {
       list.push({
         id: episodeId,
+        seriesId,
         subtitlesId: subtitle.id,
         type: "episode",
         language: subtitle.code2,
@@ -58,6 +59,7 @@ export const Subtitle: FunctionComponent<Props> = ({
     return list;
   }, [
     episodeId,
+    seriesId,
     missing,
     subtitle.id,
     subtitle.code2,

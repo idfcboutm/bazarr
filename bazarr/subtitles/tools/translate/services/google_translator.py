@@ -9,9 +9,10 @@ from random import randint
 from subliminal_patch.providers.utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
 
 from retry.api import retry
-from ..core.translator_utils import add_translator_info, create_process_result
+from ..core.translator_utils import add_translator_info, create_process_result, save_translated_subtitles
 from sonarr.history import history_log
 from radarr.history import history_log_movie
+from sportarr.history import history_log_sports
 from deep_translator import GoogleTranslator
 from concurrent.futures import ThreadPoolExecutor
 from app.jobs_queue import jobs_queue, JobCanceled
@@ -25,7 +26,7 @@ class GoogleTranslatorService:
 
     def __init__(self, source_srt_file, dest_srt_file, lang_obj, to_lang, from_lang, media_type,
                  video_path, orig_to_lang, forced, hi, sonarr_series_id, sonarr_episode_id,
-                 radarr_id):
+                 radarr_id, sportarr_league_id=None, sports_event_id=None):
         self.source_srt_file = source_srt_file
         self.dest_srt_file = dest_srt_file
         self.lang_obj = lang_obj
@@ -39,6 +40,8 @@ class GoogleTranslatorService:
         self.sonarr_series_id = sonarr_series_id
         self.sonarr_episode_id = sonarr_episode_id
         self.radarr_id = radarr_id
+        self.sportarr_league_id = sportarr_league_id
+        self.sports_event_id = sports_event_id
         self.language_code_convert_dict = {
             'he': 'iw',
             'zh': 'zh-CN',
@@ -49,6 +52,7 @@ class GoogleTranslatorService:
         try:
             subs = pysubs2.load(self.source_srt_file, encoding='utf-8')
             subs.remove_miscellaneous_events()
+            source_texts = [x.text for x in subs]
             lines_list = [x.plaintext for x in subs]
             lines_list_len = len(lines_list)
 
@@ -119,7 +123,7 @@ class GoogleTranslatorService:
                     raise
 
             try:
-                subs.save(self.dest_srt_file)
+                save_translated_subtitles(subs, source_texts, self.dest_srt_file)
                 add_translator_info(self.dest_srt_file, f"# Subtitles translated with Google Translate # ")
             except OSError:
                 logger.error(f'BAZARR is unable to save translated subtitles to {self.dest_srt_file}')
@@ -133,6 +137,9 @@ class GoogleTranslatorService:
 
             if self.media_type == 'episode':
                 history_log(action=6, sonarr_series_id=self.sonarr_series_id, sonarr_episode_id=self.sonarr_episode_id, result=result)
+            elif self.media_type == 'sports':
+                history_log_sports(action=6, sportarr_league_id=self.sportarr_league_id,
+                                   sports_event_id=self.sports_event_id, result=result)
             else:
                 history_log_movie(action=6, radarr_id=self.radarr_id, result=result)
 

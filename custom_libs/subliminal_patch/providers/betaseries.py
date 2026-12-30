@@ -16,6 +16,8 @@ from subliminal.subtitle import fix_line_ending, SUBTITLE_EXTENSIONS
 from subliminal_patch.providers import Provider
 from subzero.language import Language
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 server_url = 'https://api.betaseries.com/'
@@ -136,9 +138,12 @@ class BetaSeriesProvider(Provider):
             if language in languages:
                 # Filter seriessub source because it shut down so the links are all 404
                 if str(sub['source']) != 'seriessub':
-                    subtitles.append(BetaSeriesSubtitle(
-                        sub['id'], language, sub['file'], sub['url'], matches, str(sub['source']),
-                        self.video.release_group))
+                    subtitle = BetaSeriesSubtitle(
+                        sub['id'], language, sub['file'], sub['url'], set(matches), str(sub['source']),
+                        self.video.release_group)
+                    # compute the full matches now so the core does not rely on the partial ID-only set
+                    subtitle.get_matches(video)
+                    subtitles.append(subtitle)
 
         return subtitles
 
@@ -159,7 +164,7 @@ class BetaSeriesProvider(Provider):
             subtitle_names = _get_subtitle_names_from_archive(archive)
             subtitle_to_download = _choose_subtitle_with_release_group(subtitle_names, subtitle.video_release_group)
             logger.debug('Subtitle to download: ' + subtitle_to_download)
-            subtitle_content = archive.read(subtitle_to_download)
+            subtitle_content = read_archive_member(archive, subtitle_to_download)
         else:
             subtitle_content = r.content
 

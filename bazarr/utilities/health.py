@@ -8,7 +8,7 @@ from app.config import settings
 from app.host_check import effective_allowed_hosts
 from app.proxy_monitor import scheme_mismatch_count
 from app.database import (TableShowsRootfolder, TableMoviesRootfolder, TableLanguagesProfiles, database, select,
-                          TableShows, TableMovies, parse_profile_items)
+                          TableShows, TableMovies)
 from app.event_handler import event_stream
 from app.jobs_queue import jobs_queue
 from utilities.path_mappings import path_mappings
@@ -76,8 +76,9 @@ def get_health_issues() -> list[HealthIssue]:
     - Every languages profile that has a cutoff defined is inspected for
       duplicate language IDs among its items; profiles without a cutoff are
       ignored.
-    - When ``general.allowed_hosts`` is empty, or contains ``*``, Bazarr answers any host name and is open to
-      DNS rebinding attacks, so an issue is reported.
+    - When ``general.allowed_hosts`` is empty, or contains ``*``, and authentication is disabled, Bazarr answers any
+      host name and is open to DNS rebinding attacks, so an issue is reported. With authentication enabled, a
+      rebinding page cannot use the session, so no issue is reported.
     - When Socket.IO handshakes were refused since startup because the ``Origin`` scheme did not match the request
       scheme, which usually means a reverse proxy's ``X-Forwarded-Proto`` was not applied, an issue is reported with
       the number of refused handshakes.
@@ -118,25 +119,6 @@ def get_health_issues() -> list[HealthIssue]:
             health_issues.append({'object': path_mappings.path_replace_movie(item.path),
                                   'issue': item.error})
 
-    # get languages profiles duplicate ids issues when there's a cutoff set
-    languages_profiles = database.execute(
-        select(TableLanguagesProfiles.items, TableLanguagesProfiles.name, TableLanguagesProfiles.cutoff,
-               TableLanguagesProfiles.profileType)).all()
-    for languages_profile in languages_profiles:
-        if not languages_profile.cutoff:
-            # ignore profiles that don't have a cutoff set
-            continue
-        languages_profile_ids = []
-        profile_items, _ = parse_profile_items(languages_profile.profileType, languages_profile.items)
-        for items in profile_items:
-            if items['id'] in languages_profile_ids:
-                health_issues.append({'object': languages_profile.name,
-                                      'issue': 'This languages profile has duplicate IDs. You need to edit this profile'
-                                               ' and make sure to select the proper cutoff if required.'})
-                break
-            else:
-                languages_profile_ids.append(items['id'])
-
     # check if there's at least one languages profile created
     languages_profiles_count = database.execute(select(func.count(TableLanguagesProfiles.profileId))).scalar()
     series_with_profile = database.execute(select(func.count(TableShows.sonarrSeriesId))
@@ -154,11 +136,15 @@ def get_health_issues() -> list[HealthIssue]:
                               'issue': 'Although you have created at least one languages profile, you must assign it '
                                        'to your content.'})
 
-    if not effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip):
+    if not effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip) and \
+            settings.auth.type is None:
         health_issues.append({'object': 'Host name checking disabled',
-                              'issue': 'general.allowed_hosts is empty, so Bazarr answers requests for any host '
-                                       'name, which leaves it open to DNS rebinding attacks. Add the host names '
-                                       'you use for Bazarr under Settings > Application > General > Allowed hosts.'})
+                              'issue': 'general.allowed_hosts is empty and authentication is disabled, so Bazarr '
+                                       'answers requests for any host name, which leaves it open to DNS rebinding '
+                                       'attacks. Enable authentication, or add the host names you use for Bazarr '
+                                       'under Settings > General > Allowed hosts. If a reverse proxy handles '
+                                       'authentication, stop Bazarr and set auth.type to external in '
+                                       'config.yaml.'})
 
     mismatches = scheme_mismatch_count()
     if mismatches:

@@ -6,6 +6,8 @@ declare namespace FormType {
 
   type SeriesAction = OneSeriesAction | SearchWantedAction;
 
+  type SportsLeagueAction = OneSportsLeagueAction | SearchWantedAction;
+
   type MoviesAction = OneMovieAction | SearchWantedAction;
 
   interface OneMovieAction {
@@ -16,6 +18,11 @@ declare namespace FormType {
   interface OneSeriesAction {
     action: "search-missing" | "scan-disk" | "sync";
     seriesId: number;
+  }
+
+  interface OneSportsLeagueAction {
+    action: "search-missing" | "scan-disk" | "sync";
+    leagueId: number;
   }
 
   interface SearchWantedAction {
@@ -36,10 +43,12 @@ declare namespace FormType {
     path: string;
   }
 
-  interface ModifySubtitle {
-    id: number;
+  type SubtitleActionTarget = { id: number } & (
+    { type: "episode"; seriesId: number } | { type: "movie"; seriesId?: never }
+  );
+
+  type ModifySubtitle = SubtitleActionTarget & {
     subtitlesId: number;
-    type: "episode" | "movie";
     language: string;
     path: string | null;
     mediaTitle?: string;
@@ -53,7 +62,7 @@ declare namespace FormType {
     qualityMinScore?: string;
     qualityMaxOffsetSeconds?: string;
     qualityMaxFramerateDev?: string;
-  }
+  };
 
   interface DownloadSeries {
     episodePath: string;

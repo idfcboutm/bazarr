@@ -14,11 +14,12 @@ from subliminal_patch.score import MAX_SCORES, DEFAULT_SCORES
 from app.config import settings
 from languages.custom_lang import CustomLanguage
 from app.database import get_profiles_list
+from .video_hash_cache import video_hash_cache
 
 from .refiners import registered as registered_refiners
 
 
-def get_video(path, title, sceneName, providers=None, media_type="movie"):
+def get_video(path, title, sceneName, providers=None, media_type="movie", media_id=None):
     """
     Construct `Video` instance
     :param path: path to video
@@ -33,7 +34,9 @@ def get_video(path, title, sceneName, providers=None, media_type="movie"):
     try:
         logging.debug(f'BAZARR guessing video object using video file path: {path}')
         skip_hashing = settings.general.skip_hashing
-        video = parse_video(path, hints=hints, skip_hashing=skip_hashing, dry_run=False, providers=providers)
+        hash_cache = video_hash_cache(path, media_type, media_id) if providers and not skip_hashing else None
+        video = parse_video(path, hints=hints, skip_hashing=skip_hashing, dry_run=False, providers=providers,
+                            hash_cache=hash_cache)
         if isinstance(sceneName, str):
             normalized_scene_name = sceneName.strip()
         else:
@@ -52,7 +55,11 @@ def get_video(path, title, sceneName, providers=None, media_type="movie"):
 
         for key, refiner in registered_refiners.items():
             logging.debug("Running refiner: %s", key)
-            refiner(path, video)
+            if key == "ffprobe":
+                refiner(path, video, require_streams=bool(providers and "embeddedsubtitles" in providers),
+                        media_type=media_type, media_id=media_id)
+            else:
+                refiner(path, video)
 
         logging.debug('BAZARR is using these video object properties: %s', json.dumps(vars(video),
                                                                                       cls=GuessitEncoder, indent=4,
@@ -81,7 +88,10 @@ def _get_lang_obj(alpha3):
 
 
 def _get_scores(media_type, min_movie=None, min_ep=None):
-    series = "series" == media_type
+    # get_video builds a sports event as an episode. The database refiner gives
+    # it the league, the season and the episode that Sportarr stores. So it is
+    # scored as an episode.
+    series = media_type in ("series", "sports")
     handler = DEFAULT_SCORES['episode'] if series else DEFAULT_SCORES['movie']
 
     max_score = MAX_SCORES['episode' if series else 'movie']

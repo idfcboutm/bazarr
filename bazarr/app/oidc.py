@@ -49,10 +49,21 @@ class PendingLogin:
     expires: float
 
 
-def _https_url(value):
+def _insecure_transport_enabled() -> bool:
+    """Return True when the operator opted into plain HTTP for OIDC endpoints."""
+    return bool(os.environ.get('OAUTHLIB_INSECURE_TRANSPORT'))
+
+
+def _allowed_oidc_url(value: str) -> bool:
+    """Return True when the URL uses HTTPS, or HTTP if the operator enabled insecure transport.
+
+    :param value: The URL to validate.
+    :return: Whether the URL is acceptable for OIDC use.
+    """
     try:
         parsed = urlsplit(value)
-        return (parsed.scheme == 'https' and bool(parsed.hostname) and not parsed.username
+        scheme_ok = parsed.scheme == 'https' or (parsed.scheme == 'http' and _insecure_transport_enabled())
+        return (scheme_ok and bool(parsed.hostname) and not parsed.username
                 and not parsed.password and not parsed.fragment)
     except (TypeError, ValueError):
         return False
@@ -62,11 +73,12 @@ def validate_oidc_configuration(auth, base_url):
     """Validate before enabling OIDC, without contacting the provider."""
     issuer = auth.oidc_issuer
     callback = auth.oidc_redirect_uri
-    if not _https_url(issuer) or urlsplit(issuer).query:
-        raise ValueError('OIDC issuer must be an HTTPS URL without a query or fragment')
-    if (not _https_url(callback) or urlsplit(callback).query
+    if not _allowed_oidc_url(issuer) or urlsplit(issuer).query:
+        raise ValueError('OIDC issuer must use HTTPS (or HTTP with OAUTHLIB_INSECURE_TRANSPORT) without a query or fragment')
+    if (not _allowed_oidc_url(callback) or urlsplit(callback).query
             or urlsplit(callback).path != base_url.rstrip('/') + '/auth/oidc/callback'):
-        raise ValueError('OIDC redirect URI must be HTTPS and use the Bazarr base URL followed by /auth/oidc/callback')
+        raise ValueError('OIDC redirect URI must use HTTPS (or HTTP with OAUTHLIB_INSECURE_TRANSPORT) and the Bazarr '
+                         'base URL followed by /auth/oidc/callback')
     if not auth.oidc_client_id or not isinstance(auth.oidc_client_id, str):
         raise ValueError('OIDC client ID is required')
     if (not auth.oidc_allowed_subjects
@@ -107,8 +119,8 @@ def _fingerprint(config):
 
 
 def _get_json(url):
-    if not _https_url(url):
-        raise ValueError('OIDC provider endpoints must use HTTPS')
+    if not _allowed_oidc_url(url):
+        raise ValueError('OIDC provider endpoints must use HTTPS (or HTTP with OAUTHLIB_INSECURE_TRANSPORT)')
     response = requests.get(url, timeout=10, allow_redirects=False)
     if response.status_code != 200:
         raise ValueError('OIDC provider did not return a successful response')
@@ -128,8 +140,8 @@ def _provider(issuer, refresh=False):
     if metadata.get('issuer') != issuer:
         raise ValueError('OIDC discovery issuer does not match the configured issuer')
     for field in ('authorization_endpoint', 'token_endpoint', 'jwks_uri'):
-        if not _https_url(metadata.get(field)):
-            raise ValueError('OIDC discovery contains an invalid HTTPS endpoint')
+        if not _allowed_oidc_url(metadata.get(field)):
+            raise ValueError('OIDC discovery contains an invalid endpoint URL')
     if 'S256' not in metadata.get('code_challenge_methods_supported', ['S256']):
         raise ValueError('OIDC provider must support PKCE with S256')
     jwks = _get_json(metadata['jwks_uri'])
@@ -241,6 +253,24 @@ def login():
         return _error_response()
 
 
+def _token_with_granted_superset(error: Warning) -> dict:
+    """Return the token from an OAuthLib scope-change warning when every requested scope was granted.
+
+    RFC 6749 section 3.3 allows the provider to grant a scope set that differs from the requested one. Extra
+    scopes are accepted, but a missing requested scope still fails the login.
+
+    :param error: The ``Warning`` raised by OAuthLib, carrying the parsed token and the requested and granted scopes.
+    :return: The token dictionary from the provider response.
+    :raises ValueError: If any requested scope was not granted or the warning lacks scope details.
+    """
+    token = getattr(error, 'token', None)
+    requested = set(getattr(error, 'old_scope', None) or [])
+    granted = set(getattr(error, 'new_scope', None) or [])
+    if not isinstance(token, dict) or not requested or not requested <= granted:
+        raise ValueError('OIDC provider returned an unexpected token scope') from error
+    return token
+
+
 @oidc_bp.route('/auth/oidc/callback')
 def callback():
     pending = None
@@ -277,7 +307,7 @@ def callback():
                                                authorization_response=authorization_response, timeout=10, **kwargs)
         except Warning as error:
             # OAuthLib raises Warning when the granted token scope changes.
-            raise ValueError('OIDC provider returned an unexpected token scope') from error
+            token = _token_with_granted_superset(error)
         if not isinstance(token.get('id_token'), str):
             raise ValueError('OIDC provider did not return an ID token')
         try:

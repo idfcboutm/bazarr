@@ -18,7 +18,6 @@ from subzero.language import Language
 from subliminal_patch.exceptions import (TooManyRequests, APIThrottled, ParseResponseError, IPAddressBlocked,
                                          MustGetBlacklisted, SearchLimitReached, ProviderError, ForbiddenError)
 from subliminal.exceptions import DownloadLimitExceeded, ServiceUnavailable, AuthenticationError, ConfigurationError
-from subliminal import region as subliminal_cache_region
 from subliminal_patch.extensions import provider_registry
 
 from app.get_args import args
@@ -28,6 +27,7 @@ from app.event_handler import event_stream
 from utilities.binaries import get_binary
 from radarr.blacklist import blacklist_log_movie
 from sonarr.blacklist import blacklist_log
+from sportarr.blacklist import blacklist_log_sports
 from utilities.analytics import event_tracker
 
 _TRACEBACK_RE = re.compile(r'File "(.*?providers[\\/].*?)", line (\d+)')
@@ -88,10 +88,17 @@ def provider_throttle_map():
             DownloadLimitExceeded: (datetime.timedelta(hours=6), "6 hours"),
             ProviderError: (datetime.timedelta(minutes=1), "1 minute"),
         },
+        "animesubinfo": {
+            # The limit is counted per minute.
+            TooManyRequests: (datetime.timedelta(minutes=1), "1 minute"),
+        },
         "addic7ed": {
             DownloadLimitExceeded: (datetime.timedelta(hours=3), "3 hours"),
             TooManyRequests: (datetime.timedelta(minutes=5), "5 minutes"),
             IPAddressBlocked: (datetime.timedelta(hours=1), "1 hours"),
+        },
+        "subx": {
+            APIThrottled: (datetime.timedelta(minutes=1), "1 minute"),
         },
         "titlovi": {
             TooManyRequests: (datetime.timedelta(minutes=5), "5 minutes"),
@@ -367,12 +374,16 @@ def get_providers_auth():
             'ffprobe_path': _FFPROBE_BINARY,
             'loglevel': settings.whisperai.loglevel,
             'pass_video_name': settings.whisperai.pass_video_name,
+            'detect_seconds': settings.whisperai.detect_seconds,
         },
         "animetosho": {
             'search_threshold': settings.animetosho.search_threshold,
         },
         "animetosho_net": {},
         "tsukihime": {},
+        "subsland": {
+            'cookies': settings.subsland.cookies,
+        },
         "subdl": {
             'api_key': settings.subdl.api_key,
             'ai_translate': settings.subdl.ai_translate,
@@ -423,7 +434,14 @@ def blacklist_subtitle(name, subs_id, media_type, ids, language):
         language_str = language.basename
 
     if ids:
-        if media_type == "series":
+        # A provider reports a sports subtitle as an episode, so the sports ids decide.
+        if media_type == "sports" or ids.get('sportsEventId'):
+            if ids.get('sportarrLeagueId') and ids.get('sportsEventId'):
+                blacklist_log_sports(ids['sportarrLeagueId'], ids['sportsEventId'], name, subs_id, language_str)
+            else:
+                logging.debug(f'BAZARR cannot blacklist subtitle {subs_id} from {name}: unknown league or '
+                              f'event id')
+        elif media_type == "series":
             if ids.get('sonarrSeriesId') and ids.get('sonarrEpisodeId'):
                 blacklist_log(ids['sonarrSeriesId'], ids['sonarrEpisodeId'], name, subs_id, language_str)
             else:
@@ -463,11 +481,9 @@ def provider_throttle(name, exception, ids=None, language=None):
     if cls_name not in VALID_COUNT_EXCEPTIONS or throttled_count(name):
         if cls_name == 'ValueError' and isinstance(exception.args, tuple) and len(exception.args) and exception.args[
             0].startswith('unsupported pickle protocol'):
-            for fn in subliminal_cache_region.backend.all_filenames:
-                try:
-                    os.remove(fn)
-                except (IOError, OSError):
-                    logging.debug("Couldn't remove cache file: %s", os.path.basename(fn))
+            # The cache backend removes the unreadable element when it is read. A cache
+            # problem is not a provider problem, so the provider is not throttled.
+            logging.warning("BAZARR ignored an unreadable cache element for %s: %s", name, exception)
         else:
             tp[name] = (cls_name, throttle_until, throttle_description)
             set_throttled_providers(str(tp))

@@ -18,7 +18,7 @@ from subliminal_patch import core
 from subzero.language import Language
 from subtitles import download, manual, pool, processing, upgrade, variants, wanted_state
 from subtitles.indexer import movies, series
-from subtitles.indexer.profile_requirements import calculate_missing_subtitles, calculate_enhanced_missing_subtitles
+from subtitles.indexer.profile_requirements import calculate_enhanced_missing_subtitles
 from subtitles.tools import delete
 
 
@@ -66,8 +66,8 @@ def media(request, tmp_path, monkeypatch, variant_session):
     path = tmp_path / ('Prüfung.S01E01.mkv' if episode else 'Prüfung.2026.mkv')
     path.write_bytes(b'fake container')
     profile = {'items': [{'id': 1, 'language': 'de', 'forced': 'True', 'hi': 'False', 'variant_count': 2}]}
+    profile.update(groups=[{'id': 2, 'operator': 'AND', 'items': profile['items']}], cutoff=2)
     if episode:
-        profile.update(groups=[{'id': 2, 'operator': 'AND', 'items': profile['items']}], cutoff=2)
         session.add(db.TableShows(sonarrSeriesId=1, title='Test', path=str(tmp_path), profileId=7, monitored='True'))
         session.flush()
         session.add(db.TableEpisodes(sonarrSeriesId=1, sonarrEpisodeId=1, episode=1, season=1, title='Test',
@@ -112,7 +112,6 @@ def media(request, tmp_path, monkeypatch, variant_session):
     monkeypatch.setattr(processing, 'event_tracker', Mock())
     monkeypatch.setattr(pool, '_update_pool', Mock())
     monkeypatch.setattr(download, '_get_embedded_pool', Mock(side_effect=AssertionError))
-    monkeypatch.setattr(indexer, 'get_profile_cutoff', lambda **kw: profile['items'])
     monkeypatch.setattr(utils, 'get_desired_languages', lambda profile_id: ['de'])
     monkeypatch.setattr(indexer, 'embedded_subs_reader', lambda *a, **kw: [(0, 'deu', True, False, 'pgs')])
     monkeypatch.setattr(core, 'compute_score', lambda matches, s, *args: (s.score, s.score))
@@ -251,6 +250,16 @@ def test_manual_api_passes_only_the_selected_id(media, api_client, api_key, monk
         assert job.call_args.kwargs['replace_id'] == target
 
 
+def test_upgrade_retains_both_paths_after_reducing_variant_count(media):
+    first = Path(media.manual(make_sub('a', 1, 'First')).subs_path)
+    second = Path(media.manual(make_sub('b', 2, 'Second')).subs_path)
+    before = second.read_bytes()
+    media.profile['items'][0]['variant_count'] = 1
+    assert len(media.search([make_sub('c', 4, 'Better', 98)], replace=str(first))) == 1
+    assert b'Better' in first.read_bytes()
+    assert second.read_bytes() == before
+
+
 def test_manual_upgrade_and_delete_one_path(media):
     one = make_sub('a', 1, 'First')
     two = make_sub('b', 2, 'Second')
@@ -336,7 +345,6 @@ def test_legacy_and_language_equals_only_count_distinct_forced_srt(tmp_path):
         files.append(dict(path=str(path), code2=code, forced=True))
     groups = [{'id': 1, 'items': [item], 'operator': 'AND'}]
     for match, expected in [(False, []), (True, ['de:forced'])]:
-        assert calculate_missing_subtitles([item], [item], files, lambda _: match, equals) == expected
         assert calculate_enhanced_missing_subtitles(groups, 1, files, lambda _: match, equals) == expected
     Path(files[1]['path']).write_bytes(make_sub('b', 2, 'Different').get_modified_content())
-    assert calculate_missing_subtitles([item], [item], files, lambda _: True, equals) == []
+    assert calculate_enhanced_missing_subtitles(groups, 1, files, lambda _: True, equals) == []

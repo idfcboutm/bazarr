@@ -1,4 +1,4 @@
-# This build only needs the fork's Python changes and production frontend sources.
+# Include the runtime modules modified by MultiSub and upstream, plus schema migrations.
 **
 !LICENSE
 !bazarr/
@@ -7,6 +7,10 @@
 custom_libs/*
 !custom_libs/subliminal_patch/
 !custom_libs/subliminal_patch/**
+!custom_libs/subzero/
+!custom_libs/subzero/**
+!migrations/
+!migrations/**
 !frontend/
 frontend/*
 !frontend/.nvmrc
