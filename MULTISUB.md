@@ -10,11 +10,11 @@ Für den ersten Wechsel die feste Commit-ID verwenden. Das bisherige Image für 
 
 ## Sprachprofil einrichten
 
-1. Unter **Settings → Languages** Deutsch aktivieren und ein Basic- oder Enhanced-Profil bearbeiten.
+1. Unter **Settings → Languages** Deutsch aktivieren und ein Sprachprofil bearbeiten. Bazarr wandelt ältere Basic-Profile beim Start in Gruppen um und übernimmt dabei die Anzahl der Forced-Fassungen.
 2. In der deutschen Zeile **Forced subtitles · foreign dialogue only** und **Forced versions → 2** wählen. Für die Bedingung „nur bei deutscher Tonspur“ unter **Search only when** die Option **Only when a matching audio track is present** wählen.
 3. **Apply changes** anklicken, die Einstellungen speichern und das Profil dem Film oder der Serie zuweisen. Bei bereits vorhandenen Dateien den Untertitelindex neu einlesen. Falls gewünscht, die Suche über die fehlende Sprache starten.
 
-Der Wert liegt als optionale Zahl `variant_count` in der jeweiligen Profilzeile. Ohne Wert oder bei **1** gelten die bisherigen Regeln für eine Spur. Der Wechsel zurück zu **1** löscht keine Dateien. Eine Datenbankmigration ist nicht erforderlich.
+Der Wert liegt als optionale Zahl `variant_count` in der jeweiligen Profilzeile. Ohne Wert oder bei **1** gelten die bisherigen Regeln für eine Spur. Der Wechsel zurück zu **1** löscht keine Dateien. Das Image enthält die Datenbankmigrationen aus dem Entwicklungsbranch. Beim Rückwechsel auf eine frühere Version auch die passende Sicherung der Datenbank und Konfiguration wiederherstellen.
 
 ## Dateien und Fortschritt
 

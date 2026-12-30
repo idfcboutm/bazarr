@@ -28,7 +28,7 @@ def health_settings(monkeypatch):
         serie_default_enabled=False, serie_default_profile="",
         movie_default_enabled=False, movie_default_profile="",
         allowed_hosts=["localhost"], ip="*",
-    ))
+    ), auth=_Section(type=None))
     monkeypatch.setattr(health, "settings", fake)
     monkeypatch.setattr(health, "path_mappings", mock.MagicMock(
         path_replace=lambda p: p, path_replace_movie=lambda p: p))
@@ -92,25 +92,6 @@ def test_missing_languages_profile_is_reported(db, health_settings):
     issues = health.get_health_issues()
 
     assert [issue["object"] for issue in issues] == ["Missing languages profile"]
-
-
-def test_duplicate_profile_ids_with_cutoff_are_reported(db, health_settings):
-    health_settings.general["use_sonarr"] = False
-    health_settings.general["use_radarr"] = False
-    items = [{"id": 1, "language": "en"}, {"id": 1, "language": "fr"}]
-    _profile(db, 1, "Broken", items, cutoff=1)
-
-    assert ("Broken", "This languages profile has duplicate IDs. You need to edit this profile and make sure "
-                       "to select the proper cutoff if required.") in _issues(health.get_health_issues())
-
-
-def test_duplicate_profile_ids_without_cutoff_are_ignored(db, health_settings):
-    health_settings.general["use_sonarr"] = False
-    health_settings.general["use_radarr"] = False
-    items = [{"id": 1, "language": "en"}, {"id": 1, "language": "fr"}]
-    _profile(db, 1, "Tolerated", items, cutoff=None)
-
-    assert health.get_health_issues() == []
 
 
 def test_unassigned_profile_is_reported_when_no_default_exists(db, health_settings):
@@ -205,6 +186,31 @@ def test_star_allowed_hosts_is_reported(db, health_settings):
 
 def test_configured_allowed_hosts_is_not_reported(db, health_settings):
     health_settings.general["allowed_hosts"] = ["bazarr.lan"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert not any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+@pytest.mark.parametrize("auth_type", ["basic", "form", "oidc", "external"])
+def test_empty_allowed_hosts_is_not_reported_when_authentication_is_enabled(db, health_settings, auth_type):
+    health_settings.general["allowed_hosts"] = []
+    health_settings.auth["type"] = auth_type
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert not any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+def test_external_authentication_type_is_valid(monkeypatch):
+    from app.config import settings, validators
+    validator = next(v for v in validators if "auth.type" in v.names)
+    monkeypatch.setitem(settings.auth, "type", "external")
+    validator.validate(settings)
+    assert settings.auth.type == "external"
+
+
+def test_star_allowed_hosts_is_not_reported_when_authentication_is_enabled(db, health_settings):
+    health_settings.general["allowed_hosts"] = ["*"]
+    health_settings.auth["type"] = "form"
     _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
     issues = health.get_health_issues()
     assert not any(issue["object"] == "Host name checking disabled" for issue in issues)

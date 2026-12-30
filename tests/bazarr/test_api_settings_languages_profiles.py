@@ -114,31 +114,28 @@ def test_enhanced_cutoff_accepts_any_and_no_cutoff(saved, api_client, api_key):
         assert row.cutoff == cutoff
 
 
-def test_basic_profile_without_type_is_still_saved_as_basic(saved, api_client, api_key):
+def test_basic_profile_is_rejected(saved, api_client, api_key):
     session, _ = saved
     basic = {
         "profileId": 3, "name": "Basic", "cutoff": None,
         "items": [_item(1, "en")], "mustContain": [], "mustNotContain": [],
-        "originalFormat": None, "tag": None,
+        "originalFormat": None, "tag": None, "profileType": "basic",
     }
 
     response = _post_profiles(api_client, api_key, [basic])
 
-    assert response.status_code != 400
-    row = session.execute(select(TableLanguagesProfiles).where(TableLanguagesProfiles.profileId == 3)).scalar_one()
-    assert row.profileType == "basic"
-    assert json.loads(row.items) == [_item(1, "en")]
+    assert response.status_code == 400
+    assert session.execute(select(TableLanguagesProfiles).where(TableLanguagesProfiles.profileId == 3)).first() is None
 
 
-@pytest.mark.parametrize("kind", ["basic", "enhanced"])
 @pytest.mark.parametrize("count", [1, 2, 0, 3, 1.0, True, "2", None])
-def test_forced_variant_round_trip(saved, api_client, api_key, monkeypatch, kind, count):
+def test_forced_variant_round_trip(saved, api_client, api_key, monkeypatch, count):
     import app.database as db
 
     session, calls = saved
     item = _item(3, "de", forced="True", variant_count=count)
-    items = [item] if kind == "basic" else {"groups": [{"id": 2, "operator": "AND", "items": [item]}]}
-    profile = _enhanced_profile(profileType=kind, items=items, cutoff=None)
+    items = {"groups": [{"id": 2, "operator": "AND", "items": [item]}]}
+    profile = _enhanced_profile(items=items, cutoff=None)
     response = _post_profiles(api_client, api_key, [profile])
     if type(count) is int and count in (1, 2):
         assert response.status_code == 204
@@ -146,8 +143,7 @@ def test_forced_variant_round_trip(saved, api_client, api_key, monkeypatch, kind
         try:
             response = api_client.get('/api/system/languages/profiles', headers={'X-API-KEY': api_key})
             assert response.json[0]['items'] == [item]
-            if kind == 'enhanced':
-                assert response.json[0]['groups'] == items['groups']
+            assert response.json[0]['groups'] == items['groups']
         finally:
             db.update_profile_id_list.invalidate()
     else:
@@ -158,4 +154,6 @@ def test_forced_variant_round_trip(saved, api_client, api_key, monkeypatch, kind
 @pytest.mark.parametrize("item", [_item(1, "de", variant_count=2),
                                   _item(1, "de", forced="True", hi="True", variant_count=2)])
 def test_pair_requires_forced_without_hi(item):
-    assert settings_api.validate_languages_profiles([{"items": [item]}])
+    profile = _enhanced_profile()
+    profile['items']['groups'][0]['items'][0] = item
+    assert 'two variants require' in settings_api.validate_languages_profiles([profile])

@@ -9,7 +9,10 @@ from tzlocal import get_localzone_name
 
 from radarr.info import get_radarr_info
 from sonarr.info import get_sonarr_info
+from sportarr.info import get_sportarr_info
+from app.config import settings
 from app.get_args import args
+from app.oidc import _insecure_transport_enabled
 from init import startTime
 
 from ..utils import authenticate
@@ -41,6 +44,10 @@ class SystemStatus(Resource):
         system_status.update({'package_version': package_version})
         system_status.update({'sonarr_version': get_sonarr_info.version()})
         system_status.update({'radarr_version': get_radarr_info.version()})
+        # The frontend hides an empty Sportarr version. A cached version can
+        # outlive the integration, so send nothing while it is off.
+        system_status.update({'sportarr_version': get_sportarr_info.version() if settings.general.use_sportarr
+                              else ''})
         system_status.update({'operating_system': platform.platform()})
         system_status.update({'python_version': platform.python_version()})
         system_status.update({'database_engine': os.environ['BAZARR_DB_ENGINE_VERSION']})
@@ -51,5 +58,6 @@ class SystemStatus(Resource):
         system_status.update({'start_time': startTime})
         system_status.update({'timezone': timezone})
         system_status.update({'cpu_cores': os.cpu_count()})
+        system_status.update({'oidc_insecure_transport': _insecure_transport_enabled()})
 
         return {'data': system_status}

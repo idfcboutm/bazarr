@@ -68,31 +68,27 @@ const renderEditor = (
 const nameInput = () => screen.getByRole("textbox", { name: "Profile name" });
 
 describe("ProfileEditor", () => {
-  it.each(["basic", "enhanced"] as const)(
-    "sets a pair for a forced %s row",
-    async (profileType) => {
-      const items = [{ ...item(1, "de"), forced: "True" as const }];
-      const { onApply } = renderEditor({
-        ...enhancedProfile,
-        profileType,
-        cutoff: null,
-        items,
-        groups: [{ id: 1, items, operator: "AND" }],
-      });
-      await userEvent.click(screen.getByText("2"));
-      expect(
-        screen.getByText(/Only distinct external SRT files count/),
-      ).toBeInTheDocument();
-      await userEvent.click(
-        screen.getByRole("button", { name: "Apply changes" }),
-      );
-      expect(onApply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          items: [expect.objectContaining({ variantCount: 2, language: "de" })],
-        }),
-      );
-    },
-  );
+  it("sets a pair for a forced language requirement", async () => {
+    const items = [{ ...item(1, "de"), forced: "True" as const }];
+    const { onApply } = renderEditor({
+      ...enhancedProfile,
+      cutoff: null,
+      items,
+      groups: [{ id: 1, items, operator: "AND" }],
+    });
+    await userEvent.click(screen.getByText("2"));
+    expect(
+      screen.getByText(/Only distinct external SRT files count/),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply changes" }),
+    );
+    expect(onApply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [expect.objectContaining({ variantCount: 2, language: "de" })],
+      }),
+    );
+  });
 
   it("explains what the profile means and how it stops searching", () => {
     renderEditor();

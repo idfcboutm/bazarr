@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import srt
 import datetime
 
@@ -15,7 +16,8 @@ from languages.get_languages import alpha3_from_alpha2, language_from_alpha2, la
 from subtitles.processing import ProcessSubtitlesResult
 from utilities.path_mappings import path_mappings
 
-from app.database import TableShows, TableEpisodes, TableMovies, database, select
+from app.database import TableShows, TableEpisodes, TableMovies, TableSportsEvents, TableSportsLeagues, database, \
+    select
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,10 @@ def create_process_result(message, video_path, orig_to_lang, forced, hi, dest_sr
     if media_type == 'episode':
         prr = path_mappings.path_replace_reverse
         score = int((settings.translator.default_score / 100) * MAX_SCORES['episode'])
+    elif media_type == 'sports':
+        # A sports event is scored as an episode.
+        prr = path_mappings.path_replace_reverse_sports
+        score = int((settings.translator.default_score / 100) * MAX_SCORES['episode'])
     else:
         prr = path_mappings.path_replace_reverse_movie
         score = int((settings.translator.default_score / 100) * MAX_SCORES['movie'])
@@ -144,6 +150,46 @@ def create_process_result(message, video_path, orig_to_lang, forced, hi, dest_sr
         reversed_subtitles_path=prr(dest_srt_file),
         hearing_impaired=hi
     )
+
+
+def _style_toggles_to_html(text):
+    """Turn the ``i``/``b``/``u``/``s`` toggles that pysubs2 creates from SRT HTML tags back into HTML."""
+    def convert(match):
+        block = match.group()
+        # A model may merge tags, e.g. {\an8\i1}, so only take the toggles out of the block.
+        rest = re.sub(r'\\[ibus][01](?=[\\}])', '', block)
+        if rest == block:
+            return block
+        html = ''.join(f'<{"/" if state == "0" else ""}{style}>'
+                       for style, state in re.findall(r'\\([ibus])([01])(?=[\\}])', block))
+        return ('' if rest == '{}' else rest) + html
+
+    return re.sub(r'{[^{}]*}', convert, text)
+
+
+def save_translated_subtitles(subs, source_texts, dest_srt_file):
+    """
+    Save the translated subtitles without losing the ``{\\an8}`` style position tags of an SRT source.
+
+    By default, the pysubs2 SRT writer removes every ``{...}`` block. That is right for ASS sources, but in an SRT
+    source these blocks are either position tags, which players support, or plain text.
+
+    :param subs: pysubs2 subtitles loaded from the source file, with their text already translated.
+    :param source_texts: text of each cue of ``subs`` before translation. Used to restore the position tag when the
+        translator only received the plain text.
+    :param dest_srt_file: path of the file to write.
+    """
+    if subs.format != 'srt' or os.path.splitext(dest_srt_file)[1].lower() != '.srt':
+        subs.save(dest_srt_file)
+        return
+
+    for line, source_text in zip(subs, source_texts):
+        position = re.search(r'{[^{}]*(\\an[1-9])[^{}]*}', source_text)
+        if position and position.group(1) not in line.text:
+            line.text = f'{{{position.group(1)}}}{line.text}'
+        line.text = _style_toggles_to_html(line.text)
+
+    subs.save(dest_srt_file, keep_ssa_tags=True)
 
 
 def add_translator_info(dest_srt_file, info):
@@ -192,9 +238,22 @@ def add_translator_info(dest_srt_file, info):
             f.write(srt.compose(subtitles))
 
 
-def get_description(media_type, radarr_id, sonarr_series_id):
+def get_description(media_type, radarr_id, sonarr_series_id, sportarr_league_id=None):
     try:
-        if media_type in ('movies', 'movie'):
+        if media_type == 'sports':
+            league = database.execute(
+                select(TableSportsLeagues.title, TableSportsLeagues.sport, TableSportsLeagues.overview)
+                .where(TableSportsLeagues.sportarrLeagueId == sportarr_league_id)
+            ).first()
+
+            if league:
+                return (f"You will translate a {league.sport or 'sports'} broadcast from {league.title}. "
+                        f"Its overview: {league.overview}")
+            else:
+                logger.info(f"No league found for this sportarr_league_id: {sportarr_league_id}")
+                return ""
+
+        elif media_type in ('movies', 'movie'):
             movie = database.execute(
                 select(TableMovies.title, TableMovies.imdbId, TableMovies.year, TableMovies.overview)
                 .where(TableMovies.radarrId == radarr_id)
@@ -228,9 +287,28 @@ def get_title(
         media_type: str,
         radarr_id: Union[int, None] = None,
         sonarr_series_id: Union[int, None] = None,
-        sonarr_episode_id: Union[int, None] = None
+        sonarr_episode_id: Union[int, None] = None,
+        sports_event_id: Union[int, None] = None
 ) -> str:
     try:
+        if media_type == "sports":
+            if sports_event_id is None:
+                return ""
+
+            event_row = database.execute(
+                select(TableSportsLeagues.title.label("leagueTitle"), TableSportsEvents.title,
+                       TableSportsEvents.partName)
+                .select_from(TableSportsEvents)
+                .join(TableSportsLeagues)
+                .where(TableSportsEvents.id == sports_event_id)
+            ).first()
+
+            if event_row is None:
+                return ""
+
+            part = f" - {event_row.partName}" if event_row.partName else ""
+            return f"{event_row.leagueTitle} - {event_row.title}{part}"
+
         if media_type in ("movies", "movie"):
             if radarr_id is None:
                 return ""

@@ -1,34 +1,85 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { QueryKeys } from "@/apis/queries/keys";
+import {
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import {
+  episodeListQueryKey,
+  QueryKeys,
+  subtitleContentsQueryKeys,
+} from "@/apis/queries/keys";
+import {
+  beginMediaEdit,
+  getMediaRefreshRevision,
+} from "@/apis/queries/mediaRefresh";
 import api from "@/apis/raw";
+
+const queuedSubtitleActions = new Set(["sync", "translate", "extract"]);
+
+// Maps a subtitles path to the path a mod renamed it to (e.g. .eng.srt to .en.srt). Queued tasks capture their
+// form when they are created, so they resolve paths through this map when they run.
+const renamedSubtitlesPaths = new Map<string, string>();
+
+const resolveRenamedPath = (
+  path: string,
+  visited: Set<string> = new Set(),
+): string => {
+  const renamed = renamedSubtitlesPaths.get(path);
+  if (renamed === undefined || visited.has(path)) {
+    return path;
+  }
+  visited.add(path);
+  return resolveRenamedPath(renamed, visited);
+};
+
+const resolveForm = (form: FormType.ModifySubtitle): FormType.ModifySubtitle =>
+  form.path ? { ...form, path: resolveRenamedPath(form.path) } : form;
+
+interface SubtitleAction {
+  action: string;
+  form: FormType.ModifySubtitle;
+}
 
 export const useSubtitleAction = () => {
   const client = useQueryClient();
-  interface Param {
-    action: string;
-    form: FormType.ModifySubtitle;
-  }
   return useMutation({
     mutationKey: [QueryKeys.Subtitles],
-    mutationFn: (param: Param) =>
-      api.subtitles.modify(param.action, param.form),
-
-    onSuccess: (_, param) => {
-      client.invalidateQueries({
-        queryKey: [QueryKeys.History],
-      });
-
-      // TODO: Query less
-      const { type, id } = param.form;
-      if (type === "episode") {
-        client.invalidateQueries({
-          queryKey: [QueryKeys.Series, id],
-        });
-      } else {
-        client.invalidateQueries({
-          queryKey: [QueryKeys.Movies, id],
-        });
+    mutationFn: async ({ action, form: staleForm }: SubtitleAction) => {
+      const form = resolveForm(staleForm);
+      const renamedPath = await api.subtitles.modify(action, form);
+      if (form.path && renamedPath && renamedPath !== form.path) {
+        renamedSubtitlesPaths.set(form.path, renamedPath);
       }
+    },
+
+    onMutate: ({ action, form: staleForm }) => {
+      // Queued actions publish media updates after the job changes the subtitles.
+      if (queuedSubtitleActions.has(action)) {
+        return;
+      }
+
+      const form = resolveForm(staleForm);
+      const mediaQueryKey =
+        form.type === "episode"
+          ? episodeListQueryKey(form.seriesId)
+          : [QueryKeys.Movies, form.id];
+      const queryKeys: QueryKey[] = [mediaQueryKey];
+      if (form.path) {
+        queryKeys.push(
+          subtitleContentsQueryKeys.file(form.type, form.id, form.path),
+        );
+      }
+
+      const relatedQueries =
+        form.type === "movie"
+          ? [{ queryKey: [QueryKeys.Movies, form.id, QueryKeys.Subtitles] }]
+          : [];
+      return beginMediaEdit(client, queryKeys, relatedQueries);
+    },
+    onSettled: (_response, error, _action, finishMediaEdit) => {
+      finishMediaEdit?.(error === null);
     },
   });
 };
@@ -83,6 +134,51 @@ export const useEpisodeSubtitleModification = () => {
         queryKey: [QueryKeys.Series, seriesId],
       });
     },
+  });
+
+  return { download, remove, upload };
+};
+
+export const useSportsSubtitleModification = () => {
+  const client = useQueryClient();
+
+  interface Param<T> {
+    leagueId: number;
+    eventId: number;
+    form: T;
+  }
+
+  const invalidate = (leagueId: number) => {
+    void client.invalidateQueries({
+      queryKey: [QueryKeys.SportsLeagues, leagueId],
+    });
+  };
+
+  const download = useMutation({
+    mutationKey: [QueryKeys.Subtitles, QueryKeys.SportsEvents],
+
+    mutationFn: (param: Param<FormType.Subtitle>) =>
+      api.sports.downloadSubtitles(param.leagueId, param.eventId, param.form),
+
+    onSuccess: (_, param) => invalidate(param.leagueId),
+  });
+
+  const remove = useMutation({
+    mutationKey: [QueryKeys.Subtitles, QueryKeys.SportsEvents],
+
+    mutationFn: (param: Param<FormType.DeleteSubtitle>) =>
+      api.sports.deleteSubtitles(param.leagueId, param.eventId, param.form),
+
+    onSuccess: (_, param) => invalidate(param.leagueId),
+  });
+
+  const upload = useMutation({
+    mutationKey: [QueryKeys.Subtitles, QueryKeys.SportsEvents],
+
+    mutationFn: (param: Param<FormType.UploadSubtitle>) =>
+      api.sports.uploadSubtitles(param.leagueId, param.eventId, param.form),
+
+    onSuccess: (_, { leagueId }) => invalidate(leagueId),
   });
 
   return { download, remove, upload };
@@ -145,12 +241,40 @@ export const useSubtitleInfos = (names: string[]) =>
     queryFn: () => api.subtitles.info(names),
   });
 
-export const useSubtitleContents = (subtitlePath: string) =>
-  useQuery({
-    queryKey: [QueryKeys.Subtitles, subtitlePath],
-    queryFn: () => api.subtitles.contents(subtitlePath),
+export const useSubtitleContents = (
+  selection?: Pick<FormType.ModifySubtitle, "type" | "id" | "path">,
+) => {
+  const client = useQueryClient();
+  const subtitlePath = selection?.path;
+  const queryKey =
+    selection && subtitlePath
+      ? subtitleContentsQueryKeys.file(
+          selection.type,
+          selection.id,
+          subtitlePath,
+        )
+      : subtitleContentsQueryKeys.root;
+
+  const query = useQuery({
+    queryKey,
+    queryFn: subtitlePath
+      ? async () => {
+          const revision = getMediaRefreshRevision(client, queryKey);
+          const contents = await api.subtitles.contents(subtitlePath);
+          return { contents, revision };
+        }
+      : skipToken,
+    placeholderData: undefined,
     staleTime: Infinity,
+    refetchOnMount: "always",
   });
+
+  return {
+    query,
+    isCurrentRevision: () =>
+      query.data?.revision === getMediaRefreshRevision(client, queryKey),
+  };
+};
 
 export const useRefTracksByEpisodeId = (
   subtitlesPath: string,

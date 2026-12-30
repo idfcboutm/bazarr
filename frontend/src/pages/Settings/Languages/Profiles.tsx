@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import { Text as MantineText } from "@mantine/core";
-import { useLanguages } from "@/apis/hooks";
+import { useLanguages, useSystemSettings } from "@/apis/hooks";
 import ProfileEditor from "@/components/forms/ProfileEditor";
 import {
   Check,
@@ -19,10 +19,7 @@ import {
 import { enabledLanguageKey, languageProfileKey } from "@/pages/Settings/keys";
 import { useStagedValues } from "@/pages/Settings/utilities/FormValues";
 import { LanguageSelector, ProfileSelector } from "./components";
-import {
-  createEnhancedProfile,
-  prepareProfileForEditing,
-} from "./profileModel";
+import { createEnhancedProfile } from "./profileModel";
 import ProfilesList from "./ProfilesList";
 import { useLatestEnabledLanguages } from "./useLatestLanguages";
 import { useProfileActions } from "./useProfileActions";
@@ -79,6 +76,7 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
   session,
 }) => {
   const { data: languages } = useLanguages();
+  const { data: settings } = useSystemSettings();
   const enabledLanguages = useLatestEnabledLanguages() ?? [];
   const stagedValues = useStagedValues();
   const { profiles, updateProfile, removeProfile, createProfileId } =
@@ -96,7 +94,7 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
   const openEdit = useCallback(
     (profile: Language.Profile) => {
       returnFocusRef.current = `profile-edit-${profile.profileId}`;
-      onOpen(prepareProfileForEditing(profile), false);
+      onOpen(profile, false);
     },
     [onOpen],
   );
@@ -163,21 +161,22 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
       </Section>
       <Section
         header="Tag-Based Automatic Language Profile Selection"
-        summary="Assign profiles via Sonarr/Radarr tags"
+        summary="Assign profiles via Sonarr/Radarr/Sportarr tags"
       >
         <Message>
           If enabled, Bazarr will look at the names of all tags of a Series from
-          Sonarr (or a Movie from Radarr) to find a matching Bazarr language
-          profile tag. It will use as the language profile the FIRST tag from
-          Sonarr/Radarr that matches the tag of a Bazarr language profile
-          EXACTLY. If multiple tags match, there is no guarantee as to which one
-          will be used, so choose your tag names carefully. Also, if you update
-          the tag names in Sonarr/Radarr, Bazarr will detect this and repeat the
+          Sonarr, a Movie from Radarr or a League from Sportarr to find a
+          matching Bazarr language profile tag. It will use as the language
+          profile the FIRST tag from Sonarr/Radarr/Sportarr that matches the tag
+          of a Bazarr language profile EXACTLY. If multiple tags match, there is
+          no guarantee as to which one will be used, so choose your tag names
+          carefully. Also, if you update the tag names in
+          Sonarr/Radarr/Sportarr, Bazarr will detect this and repeat the
           matching process for the affected shows. However, if a show's only
-          matching tag is removed from Sonarr/Radarr, Bazarr will NOT remove the
-          show's existing language profile for that reason. But if you wish to
-          have language profiles removed automatically by tag value, simply
-          enter a list of one or more tags in the{" "}
+          matching tag is removed from Sonarr/Radarr/Sportarr, Bazarr will NOT
+          remove the show's existing language profile for that reason. But if
+          you wish to have language profiles removed automatically by tag value,
+          simply enter a list of one or more tags in the{" "}
           <MantineText fw={700} span>
             Remove Profile Tags
           </MantineText>{" "}
@@ -193,6 +192,10 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
         <Check
           label="Movies"
           settingKey="settings-general-movie_tag_enabled"
+        ></Check>
+        <Check
+          label="Sports"
+          settingKey="settings-general-league_tag_enabled"
         ></Check>
         <Chips
           label="Remove Profile Tags"
@@ -243,6 +246,27 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
             settingKey="settings-general-movie_default_profile"
           ></ProfileSelector>
         </CollapseBox>
+
+        {settings?.general.use_sportarr && (
+          <>
+            <Check
+              label="Leagues"
+              settingKey="settings-general-league_default_enabled"
+            ></Check>
+            <Message>
+              Will apply only to Leagues added to Bazarr after enabling this
+              option.
+            </Message>
+
+            <CollapseBox settingKey="settings-general-league_default_enabled">
+              <ProfileSelector
+                label="Profile"
+                placeholder="Select a profile"
+                settingKey="settings-general-league_default_profile"
+              ></ProfileSelector>
+            </CollapseBox>
+          </>
+        )}
       </Section>
     </>
   );

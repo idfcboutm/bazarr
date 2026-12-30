@@ -9,10 +9,12 @@ import subprocess
 from datetime import timedelta
 import ffmpeg
 from babelfish.exceptions import LanguageReverseError
+from dogpile.cache.api import NO_VALUE
 from pycountry import languages as py_languages
 from requests import Session
 from requests.exceptions import JSONDecodeError
 from subliminal import __short_version__
+from subliminal import region as subliminal_cache_region
 from subliminal.exceptions import ConfigurationError
 from subliminal.video import Episode, Movie
 from subliminal_patch.providers import Provider
@@ -259,6 +261,14 @@ wlm = WhisperLanguageManager(whisper_language_data)
 
 logger = logging.getLogger(__name__)
 
+# whisper-asr-webservice /detect-language uses only the first 30 s of audio, or the first 30 s of
+# speech when its VAD filter is on, so language detection encodes a bounded window instead of the
+# whole track. The window is the whisperai.detect_seconds setting; it must stay above zero, because
+# encode_audio_stream treats max_seconds=0 as "no limit".
+DEFAULT_DETECT_SECONDS = 300
+MIN_DETECT_SECONDS = 30
+
+
 def set_log_level(newLevel="INFO"):
     newLevel = newLevel.upper()
     # print(f'WhisperAI log level changing from {logging._levelToName[logger.getEffectiveLevel()]} to {newLevel}')
@@ -310,7 +320,7 @@ class WhisperAIProvider(Provider):
     video_types = (Episode, Movie)
 
     def __init__(self, endpoint=None, response=None, timeout=None, ffmpeg_path=None, ffprobe_path=None,
-                 pass_video_name=None, loglevel=None):
+                 pass_video_name=None, loglevel=None, detect_seconds=None):
         set_log_level(loglevel)
         if not endpoint:
             raise ConfigurationError('Whisper Web Service Endpoint must be provided')
@@ -336,6 +346,7 @@ class WhisperAIProvider(Provider):
         # passes it in. Fall back to the bare name when it isn't provided.
         self.ffprobe_path = ffprobe_path or ("ffprobe.exe" if os.name == "nt" else "ffprobe")
         self.pass_video_name = pass_video_name
+        self.detect_seconds = max(int(detect_seconds or DEFAULT_DETECT_SECONDS), MIN_DETECT_SECONDS)
 
         # Use provided ambiguous language codes directly without fallback
         self.ambiguous_language_codes = whisper_ambiguous_language_codes
@@ -442,7 +453,7 @@ class WhisperAIProvider(Provider):
             return 0
 
     @functools.lru_cache(2)
-    def encode_audio_stream(self, path, ffmpeg_path, audio_stream_language=None):
+    def encode_audio_stream(self, path, ffmpeg_path, audio_stream_language=None, max_seconds=None):
         logger.debug("Encoding audio stream to WAV with ffmpeg")
 
         try:
@@ -485,7 +496,8 @@ class WhisperAIProvider(Provider):
             ) if audio_stream_language else None
             map_arg = f"0:{stream_index}" if stream_index is not None else "0:a:0"  # 0:a:0 = first audio stream, avoids mapping all streams if no language matched
 
-            out = inp.output("-", format="s16le", acodec="pcm_s16le", ac=1, ar=16000, af=audio_filter, map=map_arg)
+            out = inp.output("-", format="s16le", acodec="pcm_s16le", ac=1, ar=16000, af=audio_filter, map=map_arg,
+                             **({"t": max_seconds} if max_seconds else {}))
 
             start_time = time.time()
             out, _ = out.run(cmd=[ffmpeg_path, "-nostdin"], capture_stdout=True, capture_stderr=True) 
@@ -500,9 +512,31 @@ class WhisperAIProvider(Provider):
 
         return out
 
-    @functools.lru_cache(2048)
+    @staticmethod
+    def _file_signature(path: str) -> tuple[int, int] | None:
+        """Return the size and mtime of a local file, or ``None`` when it cannot be read."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return stat.st_size, stat.st_mtime_ns
+
+    @staticmethod
+    def _detection_key(path: str) -> str:
+        """Return the subliminal region key under which a file's audio language is stored."""
+        return f"whisperai_detected_language:{path}"
+
     def detect_language(self, path) -> Language:
-        out = self.encode_audio_stream(path, self.ffmpeg_path)
+        # Read the signature before encoding, so a file that changes during
+        # detection is stored with the old signature and is detected again.
+        signature = self._file_signature(path)
+        if signature is not None:
+            cached = subliminal_cache_region.get(self._detection_key(path))
+            if cached is not NO_VALUE and tuple(cached[:2]) == signature:
+                logger.debug(f'WhisperAI reusing stored audio language detection for "{path}"')
+                return wlm._get_language(cached[2], cached[3])
+
+        out = self.encode_audio_stream(path, self.ffmpeg_path, None, self.detect_seconds)
 
         if out is None:
             logger.info(f'WhisperAI cannot detect language of "{path}" because of missing/bad audio stream')
@@ -529,7 +563,13 @@ class WhisperAIProvider(Provider):
             return None
 
         logger.debug(f'Whisper detection raw results: {results}')
-        return wlm._get_language(results["language_code"], results["detected_language"])
+        language = wlm._get_language(results["language_code"], results["detected_language"])
+        if language is not None and signature is not None:
+            subliminal_cache_region.set(self._detection_key(path),
+                                        (*signature, results["language_code"], results["detected_language"]))
+            # The region buffers writes until synced, so flush now or the detection is lost on restart.
+            subliminal_cache_region.backend.sync()
+        return language
 
     def query(self, language, video):
         logger.debug(

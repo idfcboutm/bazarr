@@ -6,7 +6,9 @@ interface Settings {
   subsync: Settings.Subsync;
   analytics: Settings.Analytic;
   sonarr: Settings.Sonarr;
+  sportarr: Settings.Sportarr;
   radarr: Settings.Radarr;
+  jellyfin: Settings.Jellyfin;
   backup: Settings.Backup;
   translator: Settings.Translator;
   // Anitcaptcha
@@ -53,12 +55,16 @@ declare namespace Settings {
     multithreading: boolean;
     minimum_score: number;
     minimum_score_movie: number;
+    minimum_score_sports: number;
     movie_default_enabled: boolean;
     movie_default_profile?: number;
+    league_default_enabled: boolean;
+    league_default_profile?: number;
     serie_default_enabled: boolean;
     serie_default_profile?: number;
     path_mappings: [string, string][];
     path_mappings_movie: [string, string][];
+    path_mappings_sports: [string, string][];
     page_size: number;
     theme: string;
     port: number;
@@ -84,6 +90,7 @@ declare namespace Settings {
     use_radarr: boolean;
     use_scenename: boolean;
     use_sonarr: boolean;
+    use_sportarr: boolean;
     utf8_encode: boolean;
     use_m49_language_tag: boolean;
     wanted_search_frequency: number;
@@ -173,6 +180,7 @@ declare namespace Settings {
     port: number;
     base_url?: string;
     ssl: boolean;
+    verify_ssl: boolean;
     apikey?: string;
     full_update: FullUpdateOptions;
     full_update_day: number;
@@ -183,11 +191,32 @@ declare namespace Settings {
     excluded_series_types: SonarrSeriesType[];
   }
 
+  interface Sportarr {
+    ip: string;
+    port: number;
+    base_url?: string;
+    ssl: boolean;
+    verify_ssl: boolean;
+    apikey?: string;
+    full_update: FullUpdateOptions;
+    full_update_day: number;
+    full_update_hour: number;
+    only_monitored: boolean;
+    leagues_sync: number;
+    excluded_tags: string[];
+    excluded_sports: string[];
+    use_ffprobe_cache: boolean;
+    sync_only_monitored_leagues: boolean;
+    sync_only_monitored_events: boolean;
+    http_timeout: number;
+  }
+
   interface Radarr {
     ip: string;
     port: number;
     base_url?: string;
     ssl: boolean;
+    verify_ssl: boolean;
     apikey?: string;
     full_update: FullUpdateOptions;
     full_update_day: number;
@@ -221,6 +250,7 @@ declare namespace Settings {
     port: number;
     apikey?: string;
     ssl?: boolean;
+    verify_ssl?: boolean;
     set_movie_added?: boolean;
     set_episode_added?: boolean;
     movie_library?: string[];
@@ -232,6 +262,12 @@ declare namespace Settings {
     autopulse_port?: number;
     autopulse_username?: string;
     autopulse_password?: string;
+  }
+
+  interface Jellyfin {
+    url?: string;
+    apikey?: string;
+    verify_ssl: boolean;
   }
 
   interface Anticaptcha {

@@ -26,6 +26,7 @@ from dynaconf.utils.functional import empty
 from ipaddress import ip_address
 from binascii import hexlify
 from types import MappingProxyType
+from typing import Any
 from shutil import move
 
 from utilities.text_list import parse_text_list_or_default
@@ -56,6 +57,10 @@ def validate_tags(tags):
         return True
 
     return all(re.match( r'^[a-z0-9_-]+$', item) for item in tags)
+
+
+def validate_sportarr_tags(tags):
+    return all(isinstance(tag, str) and tag and tag == tag.strip() for tag in tags)
 
 
 ONE_HUNDRED_YEARS_IN_MINUTES = 52560000
@@ -116,22 +121,28 @@ validators = [
     Validator('general.external_webhook_password', must_exist=True, default='', is_type_of=str),
     Validator('general.use_sonarr', must_exist=True, default=False, is_type_of=bool),
     Validator('general.use_radarr', must_exist=True, default=False, is_type_of=bool),
+    Validator('general.use_sportarr', must_exist=True, default=False, is_type_of=bool),
     Validator('general.use_plex', must_exist=True, default=False, is_type_of=bool),
     Validator('general.use_jellyfin', must_exist=True, default=False, is_type_of=bool),
     Validator('general.path_mappings_movie', must_exist=True, default=[], is_type_of=list),
+    Validator('general.path_mappings_sports', must_exist=True, default=[], is_type_of=list),
     Validator('general.serie_tag_enabled', must_exist=True, default=False, is_type_of=bool),
     Validator('general.movie_tag_enabled', must_exist=True, default=False, is_type_of=bool),
+    Validator('general.league_tag_enabled', must_exist=True, default=False, is_type_of=bool),
     Validator('general.remove_profile_tags', must_exist=True, default=[], is_type_of=list, condition=validate_tags),
     Validator('general.serie_default_enabled', must_exist=True, default=False, is_type_of=bool),
     Validator('general.serie_default_profile', must_exist=True, default='', is_type_of=(int, str)),
     Validator('general.movie_default_enabled', must_exist=True, default=False, is_type_of=bool),
     Validator('general.movie_default_profile', must_exist=True, default='', is_type_of=(int, str)),
+    Validator('general.league_default_enabled', must_exist=True, default=False, is_type_of=bool),
+    Validator('general.league_default_profile', must_exist=True, default='', is_type_of=(int, str)),
     Validator('general.page_size', must_exist=True, default=25, is_type_of=int,
               is_in=[25, 50, 100, 250, 500, 1000]),
     Validator('general.theme', must_exist=True, default='auto', is_type_of=str,
               is_in=['auto', 'light', 'dark']),
     Validator('general.show_live_badge', must_exist=True, default=True, is_type_of=bool),
     Validator('general.minimum_score_movie', must_exist=True, default=70, is_type_of=int, gte=0, lte=100),
+    Validator('general.minimum_score_sports', must_exist=True, default=90, is_type_of=int, gte=0, lte=100),
     Validator('general.use_embedded_subs', must_exist=True, default=True, is_type_of=bool),
     Validator('general.embedded_subs_show_desired', must_exist=True, default=True, is_type_of=bool),
     Validator('general.utf8_encode', must_exist=True, default=True, is_type_of=bool),
@@ -169,6 +180,7 @@ validators = [
     Validator('general.subzero_mods', must_exist=True, default='', is_type_of=str),
     Validator('general.dont_notify_manual_actions', must_exist=True, default=False, is_type_of=bool),
     Validator('general.notify_if_nothing_is_missing_for_signalr_event', must_exist=True, default=False, is_type_of=bool),
+    Validator('general.enhanced_notifications', must_exist=True, default=False, is_type_of=bool),
     Validator('general.hi_extension', must_exist=True, default='hi', is_type_of=str, is_in=['hi', 'cc', 'sdh']),
     Validator('general.embedded_subtitles_parser', must_exist=True, default='ffprobe', is_type_of=str,
               is_in=['ffprobe', 'mediainfo'], condition=check_parser_binary),
@@ -191,7 +203,7 @@ validators = [
     # auth section
     Validator('auth.apikey', must_exist=True, default=hexlify(os.urandom(16)).decode(), is_type_of=str),
     Validator('auth.type', must_exist=True, default=None, is_type_of=(NoneType, str),
-              is_in=[None, 'basic', 'form', 'oidc']),
+              is_in=[None, 'basic', 'form', 'oidc', 'external']),
     Validator('auth.username', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('auth.password', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('auth.allow_iframe_embedding', must_exist=True, default=False, is_type_of=bool),
@@ -236,6 +248,7 @@ validators = [
     Validator('sonarr.port', must_exist=True, default=8989, is_type_of=int, gte=1, lte=65535),
     Validator('sonarr.base_url', must_exist=True, default='/', is_type_of=str),
     Validator('sonarr.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('sonarr.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('sonarr.http_timeout', must_exist=True, default=60, is_type_of=int,
               is_in=[60, 120, 180, 240, 300, 600]),
     Validator('sonarr.apikey', must_exist=True, default='', is_type_of=str),
@@ -255,11 +268,36 @@ validators = [
     Validator('sonarr.sync_only_monitored_series', must_exist=True, default=False, is_type_of=bool),
     Validator('sonarr.sync_only_monitored_episodes', must_exist=True, default=False, is_type_of=bool),
 
+    # sportarr section
+    Validator('sportarr.ip', must_exist=True, default='127.0.0.1', is_type_of=str),
+    Validator('sportarr.port', must_exist=True, default=1867, is_type_of=int, gte=1, lte=65535),
+    Validator('sportarr.base_url', must_exist=True, default='/', is_type_of=str),
+    Validator('sportarr.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('sportarr.verify_ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('sportarr.http_timeout', must_exist=True, default=60, is_type_of=int,
+              is_in=[60, 120, 180, 240, 300, 600]),
+    Validator('sportarr.apikey', must_exist=True, default='', is_type_of=str),
+    Validator('sportarr.full_update', must_exist=True, default='Daily', is_type_of=str,
+              is_in=['Manually', 'Daily', 'Weekly']),
+    Validator('sportarr.full_update_day', must_exist=True, default=6, is_type_of=int, gte=0, lte=6),
+    Validator('sportarr.full_update_hour', must_exist=True, default=4, is_type_of=int, gte=0, lte=23),
+    Validator('sportarr.only_monitored', must_exist=True, default=False, is_type_of=bool),
+    Validator('sportarr.leagues_sync', must_exist=True, default=60, is_type_of=int,
+              is_in=[15, 60, 180, 360, 720, 1440, 10080, ONE_HUNDRED_YEARS_IN_MINUTES]),
+    Validator('sportarr.excluded_tags', must_exist=True, default=[], is_type_of=list, condition=validate_sportarr_tags),
+    # Sports is the closest thing a league has to a series type, so this is the
+    # sports equivalent of excluded_series_types.
+    Validator('sportarr.excluded_sports', must_exist=True, default=[], is_type_of=list),
+    Validator('sportarr.use_ffprobe_cache', must_exist=True, default=True, is_type_of=bool),
+    Validator('sportarr.sync_only_monitored_leagues', must_exist=True, default=False, is_type_of=bool),
+    Validator('sportarr.sync_only_monitored_events', must_exist=True, default=False, is_type_of=bool),
+
     # radarr section
     Validator('radarr.ip', must_exist=True, default='127.0.0.1', is_type_of=str),
     Validator('radarr.port', must_exist=True, default=7878, is_type_of=int, gte=1, lte=65535),
     Validator('radarr.base_url', must_exist=True, default='/', is_type_of=str),
     Validator('radarr.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('radarr.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('radarr.http_timeout', must_exist=True, default=60, is_type_of=int,
               is_in=[60, 120, 180, 240, 300, 600]),
     Validator('radarr.apikey', must_exist=True, default='', is_type_of=str),
@@ -280,6 +318,7 @@ validators = [
     Validator('plex.ip', must_exist=True, default='127.0.0.1', is_type_of=str),
     Validator('plex.port', must_exist=True, default=32400, is_type_of=int, gte=1, lte=65535),
     Validator('plex.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('plex.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('plex.apikey', must_exist=True, default='', is_type_of=str),
     Validator('plex.movie_library', must_exist=True, default=[], is_type_of=(str, list)),
     Validator('plex.series_library', must_exist=True, default=[], is_type_of=(str, list)),
@@ -310,6 +349,7 @@ validators = [
     # jellyfin section
     Validator('jellyfin.url', must_exist=True, default='', is_type_of=str),
     Validator('jellyfin.apikey', must_exist=True, default='', is_type_of=str),
+    Validator('jellyfin.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('jellyfin.movie_library', must_exist=True, default=[], is_type_of=list),
     Validator('jellyfin.series_library', must_exist=True, default=[], is_type_of=list),
     Validator('jellyfin.movie_library_ids', must_exist=True, default=[], is_type_of=list),
@@ -373,6 +413,7 @@ validators = [
     Validator('whisperai.response', must_exist=True, default=5, is_type_of=int, gte=1),
     Validator('whisperai.timeout', must_exist=True, default=3600, is_type_of=int, gte=1),
     Validator('whisperai.pass_video_name', must_exist=True, default=False, is_type_of=bool),
+    Validator('whisperai.detect_seconds', must_exist=True, default=300, is_type_of=int, gte=30),
     Validator('whisperai.loglevel', must_exist=True, default='INFO', is_type_of=str,
               is_in=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']),
 
@@ -409,6 +450,12 @@ validators = [
 
     # captchaai section
     Validator('captchaai.captchaai_key', must_exist=True, default='', is_type_of=str),
+
+    # flaresolverr section
+    Validator('flaresolverr.url', must_exist=True, default='', is_type_of=str, cast=str),
+    Validator('flaresolverr.timeout', must_exist=True, default=60, is_type_of=(int, float)),
+    Validator('flaresolverr.protected_providers', must_exist=True, default=[], is_type_of=list),
+    Validator('flaresolverr.max_sessions', must_exist=True, default=5, is_type_of=(int, float)),
 
     # napisy24 section
     Validator('napisy24.username', must_exist=True, default='', is_type_of=str, cast=str),
@@ -454,6 +501,9 @@ validators = [
     Validator('karagarga.password', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('karagarga.f_username', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('karagarga.f_password', must_exist=True, default='', is_type_of=str, cast=str),
+
+    # subsland section
+    Validator('subsland.cookies', must_exist=True, default='', is_type_of=str),
 
     # subdl section
     Validator('subdl.api_key', must_exist=True, default='', is_type_of=str, cast=str),
@@ -665,15 +715,18 @@ array_keys = ['oidc_allowed_subjects',
               'included_codecs',
               'subzero_mods',
               'excluded_series_types',
+              'excluded_sports',
               'enabled_providers',
               'enabled_integrations',
               'gemini_keys',
               'path_mappings',
               'path_mappings_movie',
+              'path_mappings_sports',
               'remove_profile_tags',
               'language_equals',
               'blacklisted_languages',
               'blacklisted_providers',
+              'protected_providers',
               'movie_library',
               'series_library',
               'movie_library_ids',
@@ -695,6 +748,7 @@ if settings.radarr.movies_sync < 15:
 settings.general.base_url = base_url_slash_cleaner(uri=settings.general.base_url)
 settings.sonarr.base_url = base_url_slash_cleaner(uri=settings.sonarr.base_url)
 settings.radarr.base_url = base_url_slash_cleaner(uri=settings.radarr.base_url)
+settings.sportarr.base_url = base_url_slash_cleaner(uri=settings.sportarr.base_url)
 
 # increase delay between searches to reduce impact on providers
 if settings.general.wanted_search_frequency == 3:
@@ -783,14 +837,38 @@ def validate_auth():
             raise ValidationError('A password is required when authentication is enabled.')
 
 
+def _restart_client_in_background(client: Any, name: str) -> None:
+    """
+    Restart a live update client on a daemon thread so the caller is not blocked.
+
+    The client's ``restart()`` method reconnects to the arr instance, and the reconnect loop
+    keeps retrying while that instance is unreachable. Running it on the settings request
+    thread would hold the HTTP request open for as long as the outage lasts. Any exception
+    raised by the restart is logged, since nothing else would report it.
+
+    :param client: Live update client exposing a ``restart()`` method, such as a SignalR or SSE client.
+    :param name: Human readable client name used in log messages.
+    :return: None. The restart continues on the background thread after this function returns.
+    """
+    def restart_client() -> None:
+        try:
+            client.restart()
+        except Exception:
+            logging.exception(f'BAZARR cannot restart the {name} client')
+
+    threading.Thread(target=restart_client, name=f'{name} restart', daemon=True).start()
+
+
 def save_settings(settings_items):
     configure_debug = False
     configure_captcha = False
     update_schedule = False
     sonarr_changed = False
     radarr_changed = False
+    sportarr_changed = False
     update_path_map = False
     configure_proxy = False
+    configure_flaresolverr = False
     configure_ssl_verify = False
     exclusion_updated = False
     sonarr_exclusion_updated = False
@@ -837,7 +915,7 @@ def save_settings(settings_items):
             value = []
 
         # Handle path mappings settings since they are array in array
-        if settings_keys[-1] in ['path_mappings', 'path_mappings_movie']:
+        if settings_keys[-1] in ['path_mappings', 'path_mappings_movie', 'path_mappings_sports']:
             value = [x.split(',') for x in value if isinstance(x, str)]
 
         if value == 'true':
@@ -861,7 +939,8 @@ def save_settings(settings_items):
         if key == 'settings-general-default_und_embedded_subtitles_lang':
             undefined_subtitles_track_default_changed = True
 
-        if key in ['settings-general-base_url', 'settings-sonarr-base_url', 'settings-radarr-base_url']:
+        if key in ['settings-general-base_url', 'settings-sonarr-base_url', 'settings-radarr-base_url',
+                   'settings-sportarr-base_url']:
             value = base_url_slash_cleaner(value)
 
         if key == 'settings-general-instance_name' and value == '':
@@ -895,29 +974,43 @@ def save_settings(settings_items):
             configure_captcha = True
 
         if key in ['update_schedule', 'settings-general-use_sonarr', 'settings-general-use_radarr',
+                   'settings-general-use_sportarr',
                    'settings-general-auto_update', 'settings-general-upgrade_subs',
-                   'settings-sonarr-series_sync', 'settings-radarr-movies_sync',
+                   'settings-sonarr-series_sync', 'settings-radarr-movies_sync', 'settings-sportarr-leagues_sync',
                    'settings-sonarr-full_update', 'settings-sonarr-full_update_day', 'settings-sonarr-full_update_hour',
                    'settings-radarr-full_update', 'settings-radarr-full_update_day', 'settings-radarr-full_update_hour',
+                   'settings-sportarr-full_update', 'settings-sportarr-full_update_day',
+                   'settings-sportarr-full_update_hour',
                    'settings-general-wanted_search_frequency', 'settings-general-wanted_search_frequency_movie',
                    'settings-general-upgrade_frequency', 'settings-backup-frequency', 'settings-backup-day',
                    'settings-backup-hour']:
             update_schedule = True
 
         if key in ['settings-general-use_sonarr', 'settings-sonarr-ip', 'settings-sonarr-port',
-                   'settings-sonarr-base_url', 'settings-sonarr-ssl', 'settings-sonarr-apikey']:
+                   'settings-sonarr-base_url', 'settings-sonarr-ssl', 'settings-sonarr-verify_ssl',
+                   'settings-sonarr-apikey']:
             sonarr_changed = True
 
+        if key in ['settings-general-use_sportarr', 'settings-sportarr-ip', 'settings-sportarr-port',
+                   'settings-sportarr-base_url', 'settings-sportarr-ssl', 'settings-sportarr-verify_ssl',
+                   'settings-sportarr-apikey']:
+            sportarr_changed = True
+
         if key in ['settings-general-use_radarr', 'settings-radarr-ip', 'settings-radarr-port',
-                   'settings-radarr-base_url', 'settings-radarr-ssl', 'settings-radarr-apikey']:
+                   'settings-radarr-base_url', 'settings-radarr-ssl', 'settings-radarr-verify_ssl',
+                   'settings-radarr-apikey']:
             radarr_changed = True
 
-        if key in ['settings-general-path_mappings', 'settings-general-path_mappings_movie']:
+        if key in ['settings-general-path_mappings', 'settings-general-path_mappings_movie',
+                   'settings-general-path_mappings_sports']:
             update_path_map = True
 
         if key in ['settings-proxy-type', 'settings-proxy-url', 'settings-proxy-port', 'settings-proxy-username',
                    'settings-proxy-password']:
             configure_proxy = True
+
+        if key.startswith('settings-flaresolverr-'):
+            configure_flaresolverr = True
 
         if key == 'settings-general-disable_all_providers_ssl_verify':
             configure_ssl_verify = True
@@ -969,6 +1062,10 @@ def save_settings(settings_items):
             if value != settings.titlovi.password:
                 reset_providers = True
                 region.delete('titlovi_token')
+
+        if key == 'settings-subsland-cookies':
+            if value != settings.subsland.cookies:
+                reset_providers = True
 
         if key == 'settings-subsource-apikey':
             if value != settings.subsource.apikey:
@@ -1024,6 +1121,12 @@ def save_settings(settings_items):
                                                func='list_missing_subtitles_movies',
                                                args=[],
                                                kwargs={})
+        if settings.general.use_sportarr:
+            jobs_queue.feed_jobs_pending_queue(job_name=f'Computing missing sports events subtitles',
+                                               module='subtitles.indexer.sports',
+                                               func='list_missing_subtitles_sports',
+                                               args=[],
+                                               kwargs={})
 
     if undefined_subtitles_track_default_changed:
         if settings.general.use_sonarr:
@@ -1038,6 +1141,14 @@ def save_settings(settings_items):
             jobs_queue.feed_jobs_pending_queue(job_name=f'Indexing all existing movies subtitles',
                                                module='subtitles.indexer.movies',
                                                func='movies_full_scan_subtitles',
+                                               args=[],
+                                               kwargs={'use_cache': True},
+                                               is_progress=True,
+                                               is_cancellable=True)
+        if settings.general.use_sportarr:
+            jobs_queue.feed_jobs_pending_queue(job_name=f'Indexing all existing sports events subtitles',
+                                               module='subtitles.indexer.sports',
+                                               func='sports_full_scan_subtitles',
                                                args=[],
                                                kwargs={'use_cache': True},
                                                is_progress=True,
@@ -1108,17 +1219,15 @@ def save_settings(settings_items):
 
         if sonarr_changed:
             from .signalr_client import sonarr_signalr_client
-            try:
-                sonarr_signalr_client.restart()
-            except Exception:
-                pass
+            _restart_client_in_background(sonarr_signalr_client, 'Sonarr SignalR')
 
         if radarr_changed:
             from .signalr_client import radarr_signalr_client
-            try:
-                radarr_signalr_client.restart()
-            except Exception:
-                pass
+            _restart_client_in_background(radarr_signalr_client, 'Radarr SignalR')
+
+        if sportarr_changed:
+            from sportarr.sse_client import sportarr_sse_client
+            _restart_client_in_background(sportarr_sse_client, 'Sportarr SSE')
 
         if update_path_map:
             from utilities.path_mappings import path_mappings
@@ -1126,6 +1235,9 @@ def save_settings(settings_items):
 
         if configure_proxy:
             configure_proxy_func()
+
+        if configure_flaresolverr:
+            configure_flaresolverr_func()
 
         if configure_ssl_verify:
             configure_sz_ssl_verify_func()
@@ -1177,6 +1289,30 @@ def configure_proxy_func():
         os.environ['HTTPS_PROXY'] = str(proxy)
         exclude = ','.join(settings.proxy.exclude)
         os.environ['NO_PROXY'] = exclude
+
+
+def configure_flaresolverr_func() -> None:
+    """Export the FlareSolverr settings to the environment read by ``subliminal_patch.http``.
+
+    FlareSolverr is only enabled when both a URL and at least one protected provider are set. Otherwise the
+    variables are removed so no provider is routed through it.
+
+    :return: None
+    """
+    from subliminal_patch.http import reset_flaresolverr_state
+    reset_flaresolverr_state()
+
+    url = (settings.flaresolverr.url or '').strip()
+    providers = [name for name in settings.flaresolverr.protected_providers if name]
+    if url and providers:
+        os.environ['SZ_FLARESOLVERR_URL'] = url
+        os.environ['SZ_FLARESOLVERR_TIMEOUT'] = str(int(float(settings.flaresolverr.timeout or 60)))
+        os.environ['SZ_FLARESOLVERR_PROVIDERS'] = ','.join(providers)
+        os.environ['SZ_FLARESOLVERR_MAX_SESSIONS'] = str(max(int(float(settings.flaresolverr.max_sessions or 5)), 1))
+    else:
+        for name in ('SZ_FLARESOLVERR_URL', 'SZ_FLARESOLVERR_TIMEOUT', 'SZ_FLARESOLVERR_PROVIDERS',
+                     'SZ_FLARESOLVERR_MAX_SESSIONS'):
+            os.environ.pop(name, None)
 
 
 def configure_sz_ssl_verify_func():
@@ -1289,9 +1425,6 @@ def migrate_apikey_to_oauth():
     - Delays startup to avoid race conditions
     """
     try:
-        # Add startup delay to avoid race conditions with other Plex connections
-        time.sleep(5)
-        
         auth_method = settings.plex.get('auth_method', 'apikey')
         api_key = settings.plex.get('apikey', '')
         
@@ -1318,6 +1451,9 @@ def migrate_apikey_to_oauth():
             logging.info("auto-migration disabled, skipping")
             return
             
+        # Add startup delay to avoid race conditions with other Plex connections
+        time.sleep(5)
+        
         # Create backup of current configuration
         backup_config = {
             'auth_method': auth_method,

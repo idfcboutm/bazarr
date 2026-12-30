@@ -19,9 +19,11 @@ LABEL org.opencontainers.image.source="https://github.com/idfcboutm/bazarr" \
 RUN test "$(cat /app/bazarr/bin/VERSION)" = "v1.6.3" \
     && test -f /app/bazarr/bin/frontend/build/index.html \
     && rm -rf /app/bazarr/bin/frontend/build \
+    && rm -f /app/bazarr/bin/custom_libs/subliminal_patch/providers/yavkanet.py \
     && printf 'UpdateMethod=External\nUpdateMethodMessage=Update the MultiSub container image.\nPackageVersion=1.6.3+multisub.%s\nPackageAuthor=idfcboutm\n' \
         "$REVISION" > /app/bazarr/package_info
 COPY bazarr/ /app/bazarr/bin/bazarr/
-COPY custom_libs/subliminal_patch/ /app/bazarr/bin/custom_libs/subliminal_patch/
+COPY custom_libs/ /app/bazarr/bin/custom_libs/
+COPY migrations/ /app/bazarr/bin/migrations/
 COPY --from=ui /src/frontend/build/ /app/bazarr/bin/frontend/build/
 COPY LICENSE /app/bazarr/bin/LICENSE

@@ -18,7 +18,7 @@ export const useBadges = () =>
   });
 
 export const useFileSystem = (
-  type: "bazarr" | "sonarr" | "radarr",
+  type: "bazarr" | "sonarr" | "radarr" | "sportarr",
   path: string,
   enabled: boolean,
 ) =>
@@ -32,6 +32,8 @@ export const useFileSystem = (
         return api.files.radarr(path);
       } else if (type === "sonarr") {
         return api.files.sonarr(path);
+      } else if (type === "sportarr") {
+        return api.files.sportarr(path);
       }
 
       return [];
@@ -86,6 +88,14 @@ export const useSettingsMutation = (options?: { silent?: boolean }) => {
 
       void client.invalidateQueries({
         queryKey: [QueryKeys.Wanted],
+      });
+
+      void client.invalidateQueries({
+        queryKey: [QueryKeys.SportsLeagues],
+      });
+
+      void client.invalidateQueries({
+        queryKey: [QueryKeys.SportsEvents],
       });
 
       void client.invalidateQueries({
@@ -293,6 +303,53 @@ export const useSystemReleases = () =>
     queryFn: () => api.system.releases(),
   });
 
+/**
+ * Parse a URL against a base, returning `undefined` instead of throwing.
+ *
+ * @param value - URL or path to parse.
+ * @param base - Base URL used to resolve relative values.
+ * @returns The parsed URL, or `undefined` when parsing fails.
+ */
+const parseUrlOrUndefined = (value: string, base: string): URL | undefined => {
+  try {
+    return new URL(value, base);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Resolve a post-login `returnTo` value to a same-origin path.
+ *
+ * The value is parsed with the URL constructor so browser normalization
+ * (backslashes becoming slashes, tabs and newlines being stripped) is applied
+ * before the origin is checked. Anything that would leave the current origin,
+ * or that points back to the login page, is rejected.
+ *
+ * @param returnTo - Raw `returnTo` query parameter, or `null` when absent.
+ * @returns The normalized same-origin path including query and hash, or
+ * `undefined` when the value is missing or unsafe.
+ */
+export const resolveSafeReturnPath = (
+  returnTo: string | null,
+): string | undefined => {
+  if (!returnTo || !returnTo.startsWith("/")) {
+    return undefined;
+  }
+
+  const currentOrigin = window.location.origin;
+  const target = parseUrlOrUndefined(returnTo, currentOrigin);
+  if (
+    !target ||
+    target.origin !== currentOrigin ||
+    target.pathname === RouterNames.Auth
+  ) {
+    return undefined;
+  }
+
+  return `${target.pathname}${target.search}${target.hash}`;
+};
+
 export const useSystem = () => {
   const client = useQueryClient();
   const { mutate: logout, isPending: isLoggingOut } = useMutation({
@@ -313,14 +370,7 @@ export const useSystem = () => {
 
     onSuccess: () => {
       const params = new URLSearchParams(window.location.search);
-      const returnTo = params.get("returnTo");
-      const safeReturnTo =
-        returnTo &&
-        returnTo.startsWith("/") &&
-        !returnTo.startsWith("//") &&
-        returnTo !== RouterNames.Auth
-          ? returnTo
-          : undefined;
+      const safeReturnTo = resolveSafeReturnPath(params.get("returnTo"));
 
       const redirectUrl = safeReturnTo
         ? `${Environment.baseUrl}${safeReturnTo}`
