@@ -1,0 +1,31 @@
+name: Check for upstream updates
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-upstream:
+    if: github.repository == 'idfcboutm/bazarr'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check for upstream commits
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COMMITS=$(gh api \
+            "repos/idfcboutm/bazarr/compare/idfcboutm:develop-multisub...morpheus65535:development" \
+            --jq '.ahead_by')
+
+          echo "New upstream commits: $COMMITS"
+
+          if [ "$COMMITS" -gt 0 ]; then
+            echo "Upstream updates available."
+          else
+            echo "Already up to date."
+          fi
